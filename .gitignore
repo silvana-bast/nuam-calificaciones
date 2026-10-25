@@ -1,0 +1,26 @@
+# Variables de entorno y contraseñas
+.env
+.env.*
+!.env.example
+
+# Entornos virtuales de Python
+venv/
+.venv/
+
+# Archivos temporales de Python
+__pycache__/
+*.py[cod]
+
+# Django
+db.sqlite3
+staticfiles/
+media/
+
+# React
+node_modules/
+dist/
+
+# Editor y sistema
+.vscode/
+.DS_Store
+Thumbs.db
