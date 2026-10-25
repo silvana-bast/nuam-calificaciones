@@ -17,6 +17,12 @@ Including another URLconf
 from django.contrib import admin
 from django.urls import path
 
+from config import auth_views
+
 urlpatterns = [
     path('admin/', admin.site.urls),
+    path('api/auth/csrf/', auth_views.csrf_token, name='auth-csrf'),
+    path('api/auth/session/', auth_views.auth_status, name='auth-session'),
+    path('api/auth/login/', auth_views.auth_login, name='auth-login'),
+    path('api/auth/logout/', auth_views.auth_logout, name='auth-logout'),
 ]
