@@ -106,6 +106,11 @@ DATABASES = {
 
 # Usuario personalizado (con rol y corredora)
 AUTH_USER_MODEL = "calificaciones.Usuario"
+# Contraseñas con Argon2 (U2). Django usa el primero de la lista.
+PASSWORD_HASHERS = [
+    "django.contrib.auth.hashers.Argon2PasswordHasher",
+    "django.contrib.auth.hashers.PBKDF2PasswordHasher",
+]
 
 # Password validation
 # https://docs.djangoproject.com/en/6.1/ref/settings/#auth-password-validators
