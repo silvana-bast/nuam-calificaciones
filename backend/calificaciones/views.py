@@ -1,4 +1,5 @@
 from django.db.models import Q
+from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -22,15 +23,26 @@ def listar_calificaciones(request):
     Un CORREDOR solo ve las calificaciones de SU corredora + las oficiales de la Bolsa.
     """
     usuario = request.user
+    corredora_pedida = request.query_params.get("corredora")
 
     if usuario.es_corredor:
+        # Si un corredor pide OTRA corredora: 403 (prohibido)
+        if corredora_pedida and corredora_pedida != str(usuario.corredor_id):
+            return Response(
+                {"error": "No tienes permiso para ver datos de otra corredora."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         # SIEMPRE se filtra por la corredora del usuario (sale del token)
         consulta = Calificacion.objects.filter(
             Q(corredor_id=usuario.corredor_id) | Q(corredor__isnull=True)
         )
     else:
-        # Administrador y Auditor pueden ver todas
+        # Administrador y Auditor pueden ver todas, o filtrar por una corredora
         consulta = Calificacion.objects.all()
+        if corredora_pedida:
+            consulta = consulta.filter(
+                Q(corredor_id=corredora_pedida) | Q(corredor__isnull=True)
+            )
 
     filtros = {
         "ejercicio": "evento__ejercicio",
