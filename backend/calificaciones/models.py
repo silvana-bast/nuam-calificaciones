@@ -153,7 +153,7 @@ class DetalleColumna(models.Model):
     columna = models.PositiveSmallIntegerField(
         validators=[MinValueValidator(8), MaxValueValidator(37)]
     )
-    monto = models.DecimalField(max_digits=18, decimal_places=2, default=Decimal("0"))
+    monto = models.DecimalField(max_digits=18, decimal_places=4, default=Decimal("0"))
     factor = models.DecimalField(
         max_digits=9,
         decimal_places=8,
@@ -182,3 +182,33 @@ class DetalleColumna(models.Model):
 
     def __str__(self):
         return f"Col {self.columna}: {self.factor}"
+
+class RegistroAuditoria(models.Model):
+    """Registro de auditoría: quién hizo qué, cuándo y sobre qué calificación."""
+
+    CREAR = "CREAR"
+    MODIFICAR = "MODIFICAR"
+    ELIMINAR = "ELIMINAR"
+    ACCESO_DENEGADO = "ACCESO_DENEGADO"
+    ACCIONES = [
+        (CREAR, "Crear"),
+        (MODIFICAR, "Modificar"),
+        (ELIMINAR, "Eliminar"),
+        (ACCESO_DENEGADO, "Acceso denegado"),
+    ]
+
+    usuario = models.ForeignKey(Usuario, on_delete=models.SET_NULL, null=True, blank=True)
+    fecha = models.DateTimeField(auto_now_add=True)
+    accion = models.CharField(max_length=20, choices=ACCIONES)
+    calificacion = models.ForeignKey(
+        Calificacion, on_delete=models.SET_NULL, null=True, blank=True, related_name="auditoria"
+    )
+    detalle = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        verbose_name = "registro de auditoría"
+        verbose_name_plural = "registros de auditoría"
+        ordering = ["-fecha"]
+
+    def __str__(self):
+        return f"{self.fecha:%Y-%m-%d %H:%M} {self.usuario} {self.accion}"

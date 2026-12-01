@@ -86,7 +86,7 @@ class Command(BaseCommand):
             for columna, monto, factor in [
                 (8, "522774.31", "0.52277431"),
                 (9, "174000.52", "0.17400052"),
-                (10, "303225.17", "0.30322517"),
+                (11, "303225.17", "0.30322517"),
             ]:
                 DetalleColumna.objects.create(
                     calificacion=oficial,
