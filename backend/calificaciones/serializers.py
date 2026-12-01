@@ -1,6 +1,8 @@
+from decimal import Decimal
+
 from rest_framework import serializers
 
-from .models import Calificacion, Usuario
+from .models import Calificacion, RegistroAuditoria, Usuario
 
 
 class UsuarioMeSerializer(serializers.ModelSerializer):
@@ -56,10 +58,35 @@ class CalificacionSerializer(serializers.ModelSerializer):
         return "Sí" if obj.evento.isfut else "No"
 
     def get_factores(self, obj):
-        return {f"col{d.columna}": str(d.factor) for d in obj.detalles.all()}
+        return {f"col{d.columna}": f"{d.factor:.8f}" for d in obj.detalles.all()}
 
     def get_sumaFactores(self, obj):
-        return str(sum((d.factor for d in obj.detalles.all()), start=0))
+        suma = sum((d.factor for d in obj.detalles.all()), start=Decimal("0"))
+        return f"{suma:.8f}"
 
     def get_montos(self, obj):
-        return {f"col{d.columna}": str(d.monto) for d in obj.detalles.all()}
+        return {f"col{d.columna}": f"{d.monto:.4f}" for d in obj.detalles.all()}
+
+class RegistroAuditoriaSerializer(serializers.ModelSerializer):
+    """Registro de auditoría para GET /api/v1/auditoria."""
+
+    usuario = serializers.SerializerMethodField()
+    instrumento = serializers.SerializerMethodField()
+    secuencia = serializers.SerializerMethodField()
+
+    class Meta:
+        model = RegistroAuditoria
+        fields = ["id", "fecha", "usuario", "accion", "instrumento", "secuencia", "detalle"]
+
+    def get_usuario(self, obj):
+        return obj.usuario.username if obj.usuario else None
+
+    def get_instrumento(self, obj):
+        if obj.calificacion:
+            return obj.calificacion.evento.instrumento.nemotecnico
+        return (obj.detalle or {}).get("instrumento")
+
+    def get_secuencia(self, obj):
+        if obj.calificacion:
+            return obj.calificacion.evento.secuencia
+        return (obj.detalle or {}).get("secuencia")

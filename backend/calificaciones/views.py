@@ -7,9 +7,10 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
+from . import carga
 from .calculo import ErrorCalculo, calcular
-from .models import Calificacion, DetalleColumna, EventoCapital, RegistroAuditoria
-from .serializers import CalificacionSerializer, UsuarioMeSerializer
+from .models import Calificacion, DetalleColumna, EventoCapital, RegistroAuditoria, Rol
+from .serializers import CalificacionSerializer, RegistroAuditoriaSerializer, UsuarioMeSerializer
 
 logger = logging.getLogger(__name__)
 
@@ -19,8 +20,14 @@ MSG_OTRA_CORREDORA = "No tienes permiso para ver datos de otra corredora."
 # ---------------------------------------------------------------- utilidades
 
 def _auditar(usuario, accion, calificacion=None, detalle=None):
+    detalle = dict(detalle or {})
+    if calificacion is not None:
+        # Se guarda instrumento y secuencia para que el registro siga siendo legible
+        # aunque la calificación se elimine después (FK SET_NULL).
+        detalle.setdefault("instrumento", calificacion.evento.instrumento.nemotecnico)
+        detalle.setdefault("secuencia", calificacion.evento.secuencia)
     RegistroAuditoria.objects.create(
-        usuario=usuario, accion=accion, calificacion=calificacion, detalle=detalle or {}
+        usuario=usuario, accion=accion, calificacion=calificacion, detalle=detalle
     )
 
 
@@ -224,3 +231,75 @@ def detalle_calificacion(request, pk):
                   "anterior": _foto_detalles(calificacion), "nuevo": None})
         calificacion.delete()
     return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+VERDADERO = {"true", "1", "si", "sí", "yes"}
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def carga_masiva(request):
+    """POST /api/v1/calificaciones/carga?confirmar=false|true  (multipart, campo «archivo»; solo CORREDOR)
+
+    confirmar=false (por defecto): previsualiza sin grabar.
+    confirmar=true: graba SOLO las filas válidas (origen ARCHIVO) y audita CARGA_MASIVA.
+    """
+    usuario = request.user
+    if not usuario.es_corredor or usuario.corredor_id is None:
+        return _acceso_denegado(request, "Solo un corredor puede realizar cargas masivas.")
+
+    archivo = request.FILES.get("archivo")
+    if archivo is None:
+        return Response({"error": "Debe adjuntar el archivo CSV en el campo «archivo»"},
+                        status=status.HTTP_400_BAD_REQUEST)
+    if archivo.size > carga.MAX_BYTES:
+        return Response({"error": "El archivo supera el tamaño máximo de 5 MB"},
+                        status=status.HTTP_400_BAD_REQUEST)
+    try:
+        filas = carga.leer_csv(archivo.read())
+    except carga.ErrorArchivo as e:
+        return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+    validadas = carga.validar_filas(filas)
+    confirmar = request.query_params.get("confirmar", "false").strip().lower() in VERDADERO
+    if not confirmar:
+        return Response(carga.resumen(validadas, confirmado=False))
+
+    creadas, actualizadas = carga.grabar_validas(validadas, usuario, archivo.name)
+    return Response(carga.resumen(
+        validadas, confirmado=True, grabadas=creadas + actualizadas,
+        creadas=creadas, actualizadas=actualizadas,
+    ))
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def auditoria(request):
+    """GET /api/v1/auditoria?accion=CREAR|MODIFICAR|ELIMINAR|ACCESO_DENEGADO|CARGA_MASIVA
+
+    AUDITOR y ADMINISTRADOR ven todo; CORREDOR solo lo de su corredora.
+    """
+    usuario = request.user
+    rol = usuario.rol.nombre if usuario.rol else None
+    consulta = RegistroAuditoria.objects.select_related(
+        "usuario", "calificacion__evento__instrumento"
+    ).order_by("-fecha", "-id")
+
+    if rol in (Rol.ADMINISTRADOR, Rol.AUDITOR):
+        pass
+    elif rol == Rol.CORREDOR and usuario.corredor_id:
+        consulta = consulta.filter(
+            Q(usuario__corredor_id=usuario.corredor_id) | Q(calificacion__corredor_id=usuario.corredor_id)
+        )
+    else:
+        return _acceso_denegado(request, "No tienes permiso para ver la auditoría.")
+
+    accion = request.query_params.get("accion")
+    if accion:
+        validas = [a for a, _ in RegistroAuditoria.ACCIONES]
+        if accion not in validas:
+            return Response({"error": f"Acción inválida. Valores permitidos: {', '.join(validas)}"},
+                            status=status.HTTP_400_BAD_REQUEST)
+        consulta = consulta.filter(accion=accion)
+
+    return Response(RegistroAuditoriaSerializer(consulta[:1000], many=True).data)

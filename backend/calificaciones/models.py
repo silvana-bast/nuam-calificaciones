@@ -52,13 +52,26 @@ class Usuario(AbstractUser):
 
 class Instrumento(models.Model):
     """Instrumento financiero ej: acción COPEC)"""
+    ACN = "ACN"
+    CFI = "CFI"
+    FM = "FM"
+    MERCADOS = [
+        (ACN, "Acciones"),
+        (CFI, "Cuotas de fondos de inversión"),
+        (FM, "Fondos mutuos"),
+    ]
+
     nemotecnico = models.CharField(max_length=20)
-    mercado = models.CharField(max_length=20)
+    mercado = models.CharField(max_length=20, choices=MERCADOS)
     descripcion = models.CharField(max_length=150, blank=True)
 
     class Meta:
         constraints = [
             models.UniqueConstraint(fields=['nemotecnico', 'mercado'], name='uq_instrumento_nemo_mercado'),
+            models.CheckConstraint(
+                condition=Q(mercado__in=["ACN", "CFI", "FM"]),
+                name="ck_instrumento_mercado_valido",
+            ),
         ]
 
     def __str__(self):
@@ -73,6 +86,8 @@ class EventoCapital(models.Model):
     fecha_pago = models.DateField()
     descripcion = models.CharField(max_length=200, blank=True)
     isfut = models.BooleanField(default=False)
+    numero_dividendo = models.PositiveIntegerField(null=True, blank=True)
+    valor_historico = models.DecimalField(max_digits=18, decimal_places=4, null=True, blank=True)
 
     class Meta:
         verbose_name = "evento de capital"
@@ -81,6 +96,14 @@ class EventoCapital(models.Model):
             models.CheckConstraint(
                 condition=Q(secuencia__gt=10000),
                 name="ck_evento_secuencia_gt_10000",
+            ),
+            models.CheckConstraint(
+                condition=Q(numero_dividendo__isnull=True) | Q(numero_dividendo__gt=0),
+                name="ck_evento_numero_dividendo_gt_0",
+            ),
+            models.CheckConstraint(
+                condition=Q(valor_historico__isnull=True) | Q(valor_historico__gte=0),
+                name="ck_evento_valor_historico_gte_0",
             ),
             models.UniqueConstraint(
                 fields=['instrumento', 'ejercicio', 'secuencia'],
@@ -190,11 +213,13 @@ class RegistroAuditoria(models.Model):
     MODIFICAR = "MODIFICAR"
     ELIMINAR = "ELIMINAR"
     ACCESO_DENEGADO = "ACCESO_DENEGADO"
+    CARGA_MASIVA = "CARGA_MASIVA"
     ACCIONES = [
         (CREAR, "Crear"),
         (MODIFICAR, "Modificar"),
         (ELIMINAR, "Eliminar"),
         (ACCESO_DENEGADO, "Acceso denegado"),
+        (CARGA_MASIVA, "Carga masiva"),
     ]
 
     usuario = models.ForeignKey(Usuario, on_delete=models.SET_NULL, null=True, blank=True)

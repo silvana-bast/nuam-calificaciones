@@ -8,5 +8,7 @@ urlpatterns = [
     path("auth/refresh", TokenRefreshView.as_view(), name="auth-refresh"),
     path("auth/me", views.auth_me, name="auth-me"),
     path("calificaciones", views.calificaciones, name="calificaciones-lista"),
+    path("calificaciones/carga", views.carga_masiva, name="calificaciones-carga"),
     path("calificaciones/<int:pk>", views.detalle_calificacion, name="calificaciones-detalle"),
+    path("auditoria", views.auditoria, name="auditoria"),
 ]

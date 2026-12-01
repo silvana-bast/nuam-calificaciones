@@ -17,9 +17,22 @@ from calificaciones.models import (
     Usuario,
 )
 
+INSTRUMENTOS_CARGA_MASIVA = [
+    ("EMPRESA-HDU", Instrumento.ACN),
+    ("MINERA-NORTE", Instrumento.ACN),
+    ("RETAIL-SUR", Instrumento.ACN),
+    ("ENERGIA-CENTRO", Instrumento.ACN),
+    ("BANCO-ANDINO", Instrumento.ACN),
+    ("VINA-VALLE", Instrumento.ACN),
+    ("PUERTO-AUSTRAL", Instrumento.ACN),
+    ("CFI-RENTA-LOCAL", Instrumento.CFI),
+    ("CFI-INMOB-SUR", Instrumento.CFI),
+    ("FM-BALANCEADO", Instrumento.FM),
+]
+
 
 class Command(BaseCommand):
-    help = "Crea corredoras, roles, usuarios, el evento COPEC y una calificación oficial."
+    help = "Crea corredoras, roles, usuarios, instrumentos, el evento COPEC y una calificación oficial."
 
     @transaction.atomic
     def handle(self, *args, **options):
@@ -62,9 +75,14 @@ class Command(BaseCommand):
         # 4. Instrumento y evento COPEC, ejercicio 2026, secuencia 10.452
         copec, _ = Instrumento.objects.get_or_create(
             nemotecnico="COPEC",
-            mercado="Acciones",
+            mercado=Instrumento.ACN,
             defaults={"descripcion": "Empresas Copec S.A."},
         )
+
+        # Instrumentos FICTICIOS que usan los CSV de carga masiva (calificaciones/fixtures)
+        for nemotecnico, mercado in INSTRUMENTOS_CARGA_MASIVA:
+            Instrumento.objects.get_or_create(nemotecnico=nemotecnico, mercado=mercado)
+
         evento, _ = EventoCapital.objects.get_or_create(
             instrumento=copec,
             ejercicio=2026,
@@ -73,6 +91,8 @@ class Command(BaseCommand):
                 "fecha_pago": date(2026, 5, 12),
                 "descripcion": "Dividendo definitivo",
                 "isfut": False,
+                "numero_dividendo": 1,
+                "valor_historico": Decimal("1.0000"),
             },
         )
 

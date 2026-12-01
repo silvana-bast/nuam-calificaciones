@@ -60,12 +60,12 @@ def validar_secuencia(secuencia):
         raise ErrorCalculo(MSG_SECUENCIA)
 
 
-def _validar_factores(factores):
+def _validar_factores(factores, validar_suma=True):
     for columna, factor in factores.items():
         if factor > UNO:
             raise ErrorCalculo(f"El factor de la columna {columna} debe estar entre 0 y 1")
     suma = sum((factores.get(c, CERO) for c in COLUMNAS_BASE), CERO)
-    if suma > UNO:
+    if validar_suma and suma > UNO:
         raise ErrorCalculo(MSG_SUMA_FACTORES)
     return suma
 
@@ -77,7 +77,11 @@ def calcular_factores(montos, secuencia):
     Lanza ErrorCalculo con el mensaje exacto si algo no cumple.
     """
     validar_secuencia(secuencia)
-    montos = normalizar_columnas(montos)
+    return factores_desde_montos(normalizar_columnas(montos))
+
+
+def factores_desde_montos(montos):
+    """Montos ya normalizados {col: Decimal} -> {col: {"monto", "factor"}} (sin validar secuencia)."""
     if all(m == CERO for m in montos.values()):
         raise ErrorCalculo(MSG_SIN_MONTOS)
     base = sum((montos.get(c, CERO) for c in COLUMNAS_BASE), CERO)
@@ -88,14 +92,21 @@ def calcular_factores(montos, secuencia):
         col: (monto / base).quantize(PRECISION_FACTOR, rounding=ROUND_HALF_UP)
         for col, monto in montos.items()
     }
-    _validar_factores(factores)
+    # Con montos, la suma de 8–19 es 1 por construcción; el redondeo HALF_UP independiente de
+    # cada columna puede dejarla en 1,00000001 (p. ej. VINA-VALLE 10006). No es un error del
+    # usuario, así que la regla «suma ≤ 1» se aplica solo a factores ingresados directamente.
+    _validar_factores(factores, validar_suma=False)
     return {col: {"monto": montos[col], "factor": factores[col]} for col in sorted(montos)}
 
 
 def validar_factores_directos(factores, secuencia):
     """Factores ingresados directamente (sin montos). Monto queda en 0."""
     validar_secuencia(secuencia)
-    factores = normalizar_columnas(factores)
+    return factores_validados(normalizar_columnas(factores))
+
+
+def factores_validados(factores):
+    """Factores ya normalizados {col: Decimal} -> {col: {"monto": 0, "factor"}} (sin validar secuencia)."""
     if all(f == CERO for f in factores.values()):
         raise ErrorCalculo(MSG_SIN_MONTOS)
     factores = {

@@ -20,7 +20,7 @@ pytestmark = pytest.mark.django_db
 def base():
     corredora_a = Corredor.objects.create(rut="76111111-1", razon_social="Corredora A")
     corredora_b = Corredor.objects.create(rut="76222222-2", razon_social="Corredora B")
-    copec = Instrumento.objects.create(nemotecnico="COPEC", mercado="Acciones")
+    copec = Instrumento.objects.create(nemotecnico="COPEC", mercado="ACN")
     evento = EventoCapital.objects.create(
         instrumento=copec, ejercicio=2026, secuencia=10452, fecha_pago=date(2026, 5, 12)
     )
@@ -43,7 +43,7 @@ def test_pb01_rut_unico(base):
 
 
 def test_pb02_nemotecnico_mercado_unicos(base):
-    assert falla(lambda: Instrumento.objects.create(nemotecnico="COPEC", mercado="Acciones"))
+    assert falla(lambda: Instrumento.objects.create(nemotecnico="COPEC", mercado="ACN"))
     assert not falla(lambda: Instrumento.objects.create(nemotecnico="COPEC", mercado="CFI"))
 
 
