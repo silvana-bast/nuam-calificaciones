@@ -75,13 +75,13 @@ export default function IngresoPage() {
 
   const esAjuste = searchParams.get("modo") === "ajuste";
   const esEdicion = Boolean(id) && !esAjuste;
+  const esNuevo = !id;
+  const registroEstado = esNuevo ? null : location.state?.registro || null;
 
-  const [registroCargado, setRegistroCargado] = useState(
-    location.state?.registro || null
-  );
+  const [registroCargado, setRegistroCargado] = useState(registroEstado);
   const [paso, setPaso] = useState(1);
   const [formData, setFormData] = useState(() =>
-    crearEstadoInicial(location.state?.registro || null, esAjuste)
+    crearEstadoInicial(registroEstado, esAjuste)
   );
   const [errorPaso, setErrorPaso] = useState("");
   const [errorApi, setErrorApi] = useState("");
@@ -92,7 +92,7 @@ export default function IngresoPage() {
 
   useEffect(() => {
     let activo = true;
-    const estatal = location.state?.registro || null;
+    const estatal = id ? location.state?.registro || null : null;
 
     if (estatal) {
       setRegistroCargado(estatal);
@@ -312,7 +312,7 @@ export default function IngresoPage() {
               ? `Crear ajuste · ${formData.instrumento || "Calificación oficial"}`
               : esEdicion
                 ? `Editar calificación · ${formData.instrumento || `#${id}`}`
-                : "Ingreso de calificación tributaria (3 pasos)"}
+                : "Ingresar calificación"}
           </strong>
         </div>
         <span className="etiqueta">PASO {paso} DE 3</span>

@@ -115,6 +115,14 @@ function RutasApp() {
         <Route index element={<Navigate to="/mantenedor" replace />} />
         <Route path="mantenedor" element={<MantenedorPage />} />
         <Route
+          path="ingreso"
+          element={
+            <RutaProtegida requiereIngresar cerrandoEnCurso={cerrandoEnCurso}>
+              <IngresoPage key="nuevo" />
+            </RutaProtegida>
+          }
+        />
+        <Route
             path="ingreso/:id"
             element={
               <RutaProtegida requiereIngresar cerrandoEnCurso={cerrandoEnCurso}>
