@@ -1,7 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
-import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import {
+  useLocation,
+  useNavigate,
+  useParams,
+  useSearchParams,
+} from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
-import { CALIFICACIONES_MOCK } from "../services/calificacionesService";
+import {
+  actualizarCalificacion,
+  guardarCalificacion,
+  obtenerCalificacion,
+} from "../api/calificaciones";
 import { calcularSumaFactores, formatearFactor8 } from "../utils/formatters";
 
 const COLUMNAS_8_A_19 = [
@@ -9,24 +18,51 @@ const COLUMNAS_8_A_19 = [
   "col14", "col15", "col16", "col17", "col18", "col19",
 ];
 
-function crearEstadoInicial(registroBase, esAjuste) {
-  const baseMontos = COLUMNAS_8_A_19.reduce((acc, col) => {
-    acc[col] = registroBase?.montosCol8a19?.[col] ?? 0;
+function extraerMontosIniciales(registroBase) {
+  const fuente = registroBase?.montos || registroBase?.montosCol8a19 || {};
+  return COLUMNAS_8_A_19.reduce((acc, col, idx) => {
+    const numCol = String(idx + 8);
+    acc[col] = fuente[col] ?? fuente[numCol] ?? 0;
     return acc;
   }, {});
+}
 
+function extraerEventoId(registroBase) {
+  if (!registroBase) return "";
+  const candidatos = [
+    registroBase.eventoId,
+    registroBase.evento_id,
+    registroBase.evento,
+    registroBase.eventoCapital,
+  ];
+  for (const c of candidatos) {
+    if (c === undefined || c === null || c === "") continue;
+    if (typeof c === "object") {
+      const idObj = c.id ?? c.eventoId ?? c.pk;
+      if (idObj !== undefined && idObj !== null && idObj !== "") {
+        return String(idObj);
+      }
+      continue;
+    }
+    return String(c);
+  }
+  return "";
+}
+
+function crearEstadoInicial(registroBase, esAjuste) {
   return {
+    evento: extraerEventoId(registroBase),
     ejercicio: registroBase?.ejercicio ?? 2025,
     mercado: registroBase?.mercado ?? "Acciones",
     instrumento: registroBase?.instrumento ?? "",
-    fechaPago: registroBase?.fechaPago ?? "2025-05-12",
+    fechaPago: registroBase?.fechaPago ?? "",
     descripcion: esAjuste
       ? `Ajuste - ${registroBase?.descripcion || ""}`.trim()
       : registroBase?.descripcion ?? "",
-    secuencia: esAjuste ? "" : registroBase?.secuencia ?? "10500",
+    secuencia: esAjuste ? "" : registroBase?.secuencia ?? "",
     isfut: registroBase?.isfut ?? "No",
     origen: esAjuste ? "Manual" : registroBase?.origen ?? "Manual",
-    montos: baseMontos,
+    montos: extraerMontosIniciales(registroBase),
   };
 }
 
@@ -35,33 +71,74 @@ export default function IngresoPage() {
   const [searchParams] = useSearchParams();
   const location = useLocation();
   const navigate = useNavigate();
-  const { token, tokenCsrf, corredoraActiva, usuario, setAccesoDenegado403 } = useAuth();
+  const { corredoraActiva, setAccesoDenegado403 } = useAuth();
 
   const esAjuste = searchParams.get("modo") === "ajuste";
   const esEdicion = Boolean(id) && !esAjuste;
 
-  const registroInicial = useMemo(() => {
-    if (location.state?.registro) return location.state.registro;
-    if (!id) return null;
-    return CALIFICACIONES_MOCK.find((item) => String(item.id) === String(id)) || null;
-  }, [id, location.state]);
-
+  const [registroCargado, setRegistroCargado] = useState(
+    location.state?.registro || null
+  );
   const [paso, setPaso] = useState(1);
   const [formData, setFormData] = useState(() =>
-    crearEstadoInicial(registroInicial, esAjuste)
+    crearEstadoInicial(location.state?.registro || null, esAjuste)
   );
   const [errorPaso, setErrorPaso] = useState("");
   const [errorApi, setErrorApi] = useState("");
   const [guardando, setGuardando] = useState(false);
 
+  // El campo se muestra (y se exige) al crear/ajustar, o si el registro no trae evento.
+  const mostrarCampoEvento = !esEdicion || !formData.evento;
+
   useEffect(() => {
-    setFormData(crearEstadoInicial(registroInicial, esAjuste));
-    setPaso(1);
-    setErrorPaso("");
-    setErrorApi("");
-  }, [registroInicial, esAjuste]);
+    let activo = true;
+    const estatal = location.state?.registro || null;
+
+    if (estatal) {
+      setRegistroCargado(estatal);
+      setFormData(crearEstadoInicial(estatal, esAjuste));
+      setPaso(1);
+      setErrorPaso("");
+      setErrorApi("");
+      return () => {
+        activo = false;
+      };
+    }
+
+    if (!id) {
+      setRegistroCargado(null);
+      setFormData(crearEstadoInicial(null, esAjuste));
+      setPaso(1);
+      setErrorPaso("");
+      setErrorApi("");
+      return () => {
+        activo = false;
+      };
+    }
+
+    obtenerCalificacion(id)
+      .then((data) => {
+        if (!activo) return;
+        setRegistroCargado(data);
+        setFormData(crearEstadoInicial(data, esAjuste));
+      })
+      .catch((error) => {
+        if (!activo) return;
+        const msg =
+          error?.mensajeNormalizado || "No se pudo cargar la calificación.";
+        if (error?.response?.status === 403) {
+          setAccesoDenegado403(msg);
+        }
+        setErrorApi(msg);
+      });
+
+    return () => {
+      activo = false;
+    };
+  }, [id, location.state, esAjuste, setAccesoDenegado403]);
 
   const factoresCalculados = useMemo(() => {
+    const mapaBackend = registroCargado?.factores;
     const totalMontos = COLUMNAS_8_A_19.reduce((acc, col) => {
       const val = Number(String(formData.montos[col] ?? 0).replace(",", "."));
       return acc + (Number.isNaN(val) ? 0 : val);
@@ -70,9 +147,21 @@ export default function IngresoPage() {
     const divisorBase = totalMontos > 0 ? totalMontos : 1;
 
     return COLUMNAS_8_A_19.map((col, idx) => {
-      const montoNum = Number(String(formData.montos[col] ?? 0).replace(",", "."));
+      const montoNum = Number(
+        String(formData.montos[col] ?? 0).replace(",", ".")
+      );
       const montoValido = Number.isNaN(montoNum) ? 0 : montoNum;
-      const factor = totalMontos > 0 ? montoValido / divisorBase : 0;
+      const factorBackend =
+        !esAjuste && mapaBackend && mapaBackend[col] !== undefined
+          ? Number(String(mapaBackend[col]).replace(",", "."))
+          : null;
+      const factor =
+        factorBackend !== null && !Number.isNaN(factorBackend)
+          ? factorBackend
+          : totalMontos > 0
+            ? montoValido / divisorBase
+            : 0;
+
       return {
         columna: col.toUpperCase(),
         numero: idx + 8,
@@ -81,15 +170,21 @@ export default function IngresoPage() {
         factorFormateado: formatearFactor8(factor),
       };
     });
-  }, [formData.montos]);
+  }, [formData.montos, registroCargado, esAjuste]);
 
   const sumaFactoresNumero = useMemo(() => {
+    if (!esAjuste && registroCargado?.sumaFactores !== undefined) {
+      const num = Number(
+        String(registroCargado.sumaFactores).replace(",", ".")
+      );
+      if (!Number.isNaN(num)) return num;
+    }
     const mapaFactores = factoresCalculados.reduce((acc, item) => {
       acc[`f${item.numero}`] = item.factor;
       return acc;
     }, {});
     return calcularSumaFactores(mapaFactores);
-  }, [factoresCalculados]);
+  }, [factoresCalculados, registroCargado, esAjuste]);
 
   function actualizarCampo(campo, valor) {
     setErrorPaso("");
@@ -110,6 +205,9 @@ export default function IngresoPage() {
   }
 
   function validarPaso1() {
+    if (mostrarCampoEvento && !String(formData.evento || "").trim()) {
+      return "Debes ingresar el ID del evento de capital.";
+    }
     if (!String(formData.instrumento || "").trim()) {
       return "Debes ingresar el instrumento.";
     }
@@ -161,78 +259,44 @@ export default function IngresoPage() {
     setGuardando(true);
     setErrorApi("");
 
+    const montosPayload = COLUMNAS_8_A_19.reduce((acc, col, idx) => {
+      const numCol = String(idx + 8);
+      const raw = String(formData.montos[col] ?? 0).replace(",", ".");
+      const parsed = Number(raw);
+      acc[numCol] = Number.isNaN(parsed) ? "0" : String(parsed);
+      return acc;
+    }, {});
+
     const payload = {
-      id: esEdicion ? Number(id) : undefined,
-      corredora: corredoraActiva,
-      usuario,
-      ejercicio: Number(formData.ejercicio),
-      mercado: formData.mercado,
-      instrumento: formData.instrumento.trim().toUpperCase(),
-      fechaPago: formData.fechaPago,
-      descripcion: formData.descripcion.trim(),
-      secuencia: String(formData.secuencia).trim(),
-      isfut: formData.isfut,
-      origen: formData.origen,
-      oficial: false,
-      sumaFactores: sumaFactoresNumero,
-      factor: factoresCalculados[0]?.factor ?? 0,
-      montosCol8a19: formData.montos,
+      evento: Number(formData.evento),
+      montos: montosPayload,
     };
 
     try {
-      const endpoint = esEdicion
-        ? `/api/calificaciones/${id}/`
-        : "/api/calificaciones/";
-      const metodo = esEdicion ? "PUT" : "POST";
-
-      const respuesta = await fetch(endpoint, {
-        method: metodo,
-        headers: {
-          "Content-Type": "application/json",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          ...(tokenCsrf ? { "X-CSRFToken": tokenCsrf } : {}),
-        },
-        credentials: "include",
-        body: JSON.stringify(payload),
-      });
-
-      if (respuesta.status === 403) {
-        setAccesoDenegado403(true);
-        setErrorApi("Acceso denegado");
-        return;
+      if (esEdicion) {
+        await actualizarCalificacion(id, payload);
+      } else {
+        await guardarCalificacion(payload);
       }
 
-      if (!respuesta.ok) {
-        const dataErr = await respuesta.json().catch(() => ({}));
-        setErrorApi(
-          dataErr.detail ||
-            dataErr.error ||
-            dataErr.message ||
-            "Error de validación devuelto por la API."
-        );
-        return;
-      }
-
+      const etiquetaInst = formData.instrumento.trim().toUpperCase();
       navigate("/mantenedor", {
         state: {
           mensajeExito: esAjuste
-            ? `Ajuste creado para ${payload.instrumento}.`
+            ? `Ajuste creado para ${etiquetaInst}.`
             : esEdicion
-              ? `Calificación ${payload.instrumento} actualizada.`
-              : `Calificación ${payload.instrumento} registrada.`,
+              ? `Calificación ${etiquetaInst} actualizada.`
+              : `Calificación ${etiquetaInst} registrada.`,
         },
       });
-    } catch {
-      // Modo demo cuando la API aún no está conectada
-      navigate("/mantenedor", {
-        state: {
-          mensajeExito: esAjuste
-            ? `Ajuste registrado (demo) para ${payload.instrumento}.`
-            : esEdicion
-              ? `Calificación ${payload.instrumento} actualizada (demo).`
-              : `Calificación ${payload.instrumento} confirmada (demo).`,
-        },
-      });
+    } catch (error) {
+      const msg =
+        error?.mensajeNormalizado ||
+        "Error de validación devuelto por la API.";
+      if (error?.response?.status === 403) {
+        setAccesoDenegado403(msg);
+      }
+      setErrorApi(msg);
     } finally {
       setGuardando(false);
     }
@@ -255,10 +319,26 @@ export default function IngresoPage() {
       </div>
 
       <div className="stepper-pasos" aria-label="Progreso del ingreso">
-        <div className={paso === 1 ? "paso-item activo" : paso > 1 ? "paso-item completado" : "paso-item"}>
+        <div
+          className={
+            paso === 1
+              ? "paso-item activo"
+              : paso > 1
+                ? "paso-item completado"
+                : "paso-item"
+          }
+        >
           <span>1</span> Datos del evento
         </div>
-        <div className={paso === 2 ? "paso-item activo" : paso > 2 ? "paso-item completado" : "paso-item"}>
+        <div
+          className={
+            paso === 2
+              ? "paso-item activo"
+              : paso > 2
+                ? "paso-item completado"
+                : "paso-item"
+          }
+        >
           <span>2</span> Montos columnas 8 a 19
         </div>
         <div className={paso === 3 ? "paso-item activo" : "paso-item"}>
@@ -269,6 +349,19 @@ export default function IngresoPage() {
       <form className="contenedor-wizard" onSubmit={confirmarEnvio}>
         {paso === 1 && (
           <div className="campos-formulario">
+            {mostrarCampoEvento && (
+              <label>
+                ID Evento de capital
+                <input
+                  type="number"
+                  value={formData.evento}
+                  onChange={(e) => actualizarCampo("evento", e.target.value)}
+                  placeholder="Ej.: 1"
+                  required
+                />
+              </label>
+            )}
+
             <label>
               Ejercicio
               <input
@@ -305,10 +398,10 @@ export default function IngresoPage() {
             <label>
               Fecha de pago
               <input
-                type="date"
+                type="text"
                 value={formData.fechaPago}
                 onChange={(e) => actualizarCampo("fechaPago", e.target.value)}
-                required
+                placeholder="DD-MM-AAAA"
               />
             </label>
 
@@ -350,7 +443,9 @@ export default function IngresoPage() {
         {paso === 2 && (
           <div>
             <p className="subtitulo-paso">
-              Ingresa los montos correspondientes a las columnas <strong>8 a 19</strong>. Al retroceder o avanzar se conservan todos los valores.
+              Ingresa los montos correspondientes a las columnas{" "}
+              <strong>8 a 19</strong>. Al retroceder o avanzar se conservan todos
+              los valores.
             </p>
             <div className="grilla-columnas-12">
               {COLUMNAS_8_A_19.map((col, index) => (
@@ -373,13 +468,14 @@ export default function IngresoPage() {
             <div className="resumen-evento-box">
               <h3>Resumen del evento</h3>
               <p>
-                <strong>Corredora:</strong> {corredoraActiva} · <strong>Instrumento:</strong>{" "}
-                {formData.instrumento || "—"} · <strong>Secuencia:</strong>{" "}
-                {formData.secuencia || "—"}
+                <strong>Corredora:</strong> {corredoraActiva} ·{" "}
+                <strong>Instrumento:</strong> {formData.instrumento || "—"} ·{" "}
+                <strong>Secuencia:</strong> {formData.secuencia || "—"}
               </p>
               <p>
-                <strong>Mercado:</strong> {formData.mercado} · <strong>Ejercicio:</strong>{" "}
-                {formData.ejercicio} · <strong>ISFUT:</strong> {formData.isfut} ·{" "}
+                <strong>Mercado:</strong> {formData.mercado} ·{" "}
+                <strong>Ejercicio:</strong> {formData.ejercicio} ·{" "}
+                <strong>ISFUT:</strong> {formData.isfut} ·{" "}
                 <strong>Descripción:</strong> {formData.descripcion || "—"}
               </p>
             </div>
