@@ -36,10 +36,9 @@ export async function cargarCsvCalificaciones(archivo, confirmar = false) {
   formData.append("archivo", archivo);
 
   const { data } = await api.post("/calificaciones/carga", formData, {
-    params: { confirmar: Boolean(confirmar) },
-    headers: {
-      "Content-Type": "multipart/form-data",
-    },
+    params: { confirmar: confirmar ? "true" : "false" },
+    // Sin Content-Type fijo: el navegador arma multipart/form-data con su boundary.
+    headers: { "Content-Type": undefined },
   });
   return data;
 }

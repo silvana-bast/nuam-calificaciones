@@ -1,105 +1,88 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { cargarCsvCalificaciones } from "../api/calificaciones";
 
+// Respuesta del backend (POST /calificaciones/carga):
+// { total, validas, con_error, confirmado, grabadas?, creadas?, actualizadas?,
+//   filas: [{ fila, instrumento, secuencia, estado: "VALIDA"|"ERROR",
+//             errores: [{ campo, mensaje }], factores }] }
+
+function mensajeError(error, porDefecto) {
+  const status = error?.response?.status;
+  const msg = error?.mensajeNormalizado || porDefecto;
+  if (status === 401) return `Sesión no válida (401): ${msg}`;
+  if (status === 403) return `Acceso denegado (403): ${msg}`;
+  if (status === 400) return `Archivo rechazado (400): ${msg}`;
+  return msg;
+}
+
 export default function CargaMasivaPage() {
   const { corredoraActiva, setAccesoDenegado403 } = useAuth();
   const navigate = useNavigate();
+  const inputRef = useRef(null);
 
   const [archivoActual, setArchivoActual] = useState(null);
-  const [nombreArchivo, setNombreArchivo] = useState("");
-  const [filasValidas, setFilasValidas] = useState([]);
-  const [filasError, setFilasError] = useState([]);
-  const [resumenBackend, setResumenBackend] = useState(null);
-  const [procesado, setProcesado] = useState(false);
+  const [preview, setPreview] = useState(null);
+  const [resultado, setResultado] = useState(null);
   const [enviando, setEnviando] = useState(false);
-  const [mensaje, setMensaje] = useState("");
   const [errorApi, setErrorApi] = useState("");
 
-  function extraerListas(respuesta) {
-    const validas =
-      respuesta?.validas ||
-      respuesta?.filasValidas ||
-      respuesta?.filas_validas ||
-      [];
-    const errores =
-      respuesta?.errores ||
-      respuesta?.filasError ||
-      respuesta?.filas_error ||
-      [];
-    return {
-      validas: Array.isArray(validas) ? validas : [],
-      errores: Array.isArray(errores) ? errores : [],
-    };
+  function resetInput() {
+    if (inputRef.current) inputRef.current.value = "";
+  }
+
+  function manejarError(error, porDefecto) {
+    if (error?.response?.status === 403) {
+      setAccesoDenegado403(error?.mensajeNormalizado || porDefecto);
+    }
+    setErrorApi(mensajeError(error, porDefecto));
   }
 
   async function manejarArchivo(evento) {
     const archivo = evento.target.files?.[0];
-    evento.target.value = "";
+    resetInput();
     if (!archivo) return;
 
     setArchivoActual(archivo);
-    setNombreArchivo(archivo.name);
-    setMensaje("");
+    setPreview(null);
+    setResultado(null);
     setErrorApi("");
     setEnviando(true);
 
     try {
-      const data = await cargarCsvCalificaciones(archivo, false);
-      const { validas, errores } = extraerListas(data);
-      setFilasValidas(validas);
-      setFilasError(errores);
-      setResumenBackend(data);
-      setProcesado(true);
+      setPreview(await cargarCsvCalificaciones(archivo, false));
     } catch (error) {
-      const msg =
-        error?.mensajeNormalizado || "Error al previsualizar el archivo CSV.";
-      if (error?.response?.status === 403) {
-        setAccesoDenegado403(msg);
-      }
-      setErrorApi(msg);
-      setProcesado(false);
+      manejarError(error, "Error al previsualizar el archivo CSV.");
     } finally {
       setEnviando(false);
     }
   }
 
   async function confirmarCarga() {
-    if (!archivoActual || filasValidas.length === 0 || enviando) {
-      setMensaje("No hay filas válidas para confirmar.");
-      return;
-    }
+    if (!archivoActual || !preview?.validas || enviando) return;
 
     setEnviando(true);
     setErrorApi("");
 
     try {
       const data = await cargarCsvCalificaciones(archivoActual, true);
-      const grabadas =
-        data?.grabadas ??
-        data?.creadas ??
-        data?.actualizadas ??
-        filasValidas.length;
-      navigate("/mantenedor", {
-        state: {
-          mensajeExito: `Carga masiva confirmada: ${grabadas} fila(s) procesadas para ${corredoraActiva}.`,
-        },
-      });
+      setResultado(data);
+      setPreview(null);
+      setArchivoActual(null);
     } catch (error) {
-      const msg =
-        error?.mensajeNormalizado || "No se pudo confirmar la carga masiva.";
-      if (error?.response?.status === 403) {
-        setAccesoDenegado403(msg);
-      }
-      setErrorApi(msg);
+      manejarError(error, "No se pudo confirmar la carga masiva.");
     } finally {
       setEnviando(false);
+      resetInput();
     }
   }
 
-  const totalValidas = resumenBackend?.totalValidas ?? filasValidas.length;
-  const totalErrores = resumenBackend?.totalErrores ?? filasError.length;
+  const filas = preview?.filas ?? [];
+  const filasValidas = filas.filter((f) => f.estado === "VALIDA");
+  const filasError = filas.filter((f) => f.estado === "ERROR");
+  const totalValidas = preview?.validas ?? 0;
+  const totalErrores = preview?.con_error ?? 0;
 
   return (
     <section className="panel">
@@ -114,16 +97,19 @@ export default function CargaMasivaPage() {
       <div className="contenedor-carga-masiva">
         <div className="zona-subida-csv">
           <p className="subtitulo-paso">
-            Sube un archivo <strong>.csv</strong> con columnas:{" "}
+            Sube un archivo <strong>.csv</strong> (UTF-8, separador <code>;</code>,
+            coma decimal) con estas 39 columnas en orden:{" "}
             <code>
-              ejercicio, mercado, instrumento, fechaPago, descripcion, secuencia,
-              isfut, monto
+              tipo_carga;ejercicio;mercado;instrumento;fecha_pago;secuencia;
+              numero_dividendo;valor_historico;descripcion;c8;c9;…;c37
             </code>
-            .
+            . <code>tipo_carga</code> es MONTOS o FACTORES, <code>mercado</code> es
+            ACN, CFI o FM y <code>fecha_pago</code> usa el formato dd-mm-aaaa.
           </p>
           <label className="boton boton-principal boton-archivo">
             {enviando ? "Procesando..." : "↑ Subir archivo CSV"}
             <input
+              ref={inputRef}
               type="file"
               accept=".csv,text/csv"
               onChange={manejarArchivo}
@@ -131,8 +117,8 @@ export default function CargaMasivaPage() {
               hidden
             />
           </label>
-          {nombreArchivo && (
-            <span className="archivo-seleccionado">Archivo: {nombreArchivo}</span>
+          {archivoActual && (
+            <span className="archivo-seleccionado">Archivo: {archivoActual.name}</span>
           )}
         </div>
 
@@ -142,7 +128,21 @@ export default function CargaMasivaPage() {
           </div>
         )}
 
-        {procesado && (
+        {resultado && (
+          <div className="mensaje" role="status">
+            <span>
+              Carga confirmada para {corredoraActiva}: {resultado.grabadas ?? 0}{" "}
+              fila(s) guardadas ({resultado.creadas ?? 0} creadas,{" "}
+              {resultado.actualizadas ?? 0} actualizadas). Filas con error omitidas:{" "}
+              {resultado.con_error ?? 0}.
+            </span>
+            <button type="button" onClick={() => setResultado(null)} aria-label="Cerrar">
+              ×
+            </button>
+          </div>
+        )}
+
+        {preview && (
           <>
             <div className="resumen-carga">
               <span className="badge-ok">Filas válidas: {totalValidas}</span>
@@ -157,18 +157,22 @@ export default function CargaMasivaPage() {
                     <thead>
                       <tr>
                         <th>Fila</th>
-                        <th>Columna</th>
+                        <th>Instrumento</th>
+                        <th>Campo</th>
                         <th>Motivo</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {filasError.map((err, idx) => (
-                        <tr key={`${err.fila ?? idx}-${err.columna ?? idx}-${idx}`}>
-                          <td>{err.fila ?? err.numeroFila ?? "—"}</td>
-                          <td>{err.columna ?? "—"}</td>
-                          <td>{err.motivo ?? err.error ?? err.detalle ?? "Error"}</td>
-                        </tr>
-                      ))}
+                      {filasError.flatMap((f) =>
+                        f.errores.map((err, idx) => (
+                          <tr key={`${f.fila}-${idx}`}>
+                            <td>{f.fila}</td>
+                            <td>{f.instrumento || "—"}</td>
+                            <td>{err.campo}</td>
+                            <td>{err.mensaje}</td>
+                          </tr>
+                        ))
+                      )}
                     </tbody>
                   </table>
                 </div>
@@ -182,31 +186,25 @@ export default function CargaMasivaPage() {
                   <thead>
                     <tr>
                       <th>Fila</th>
-                      <th>Ejercicio</th>
-                      <th>Mercado</th>
                       <th>Instrumento</th>
                       <th>Secuencia</th>
-                      <th>ISFUT</th>
-                      <th>Monto</th>
+                      <th>Estado</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {filasValidas.map((fila, idx) => (
-                      <tr key={`${fila.numeroFila ?? fila.fila ?? idx}`}>
-                        <td>{fila.numeroFila ?? fila.fila ?? idx + 1}</td>
-                        <td>{fila.ejercicio}</td>
-                        <td>{fila.mercado}</td>
+                    {filasValidas.map((f) => (
+                      <tr key={f.fila}>
+                        <td>{f.fila}</td>
                         <td>
-                          <strong>{fila.instrumento}</strong>
+                          <strong>{f.instrumento}</strong>
                         </td>
-                        <td>{fila.secuencia}</td>
-                        <td>{fila.isfut}</td>
-                        <td>{fila.monto}</td>
+                        <td>{f.secuencia}</td>
+                        <td>{f.estado}</td>
                       </tr>
                     ))}
                     {filasValidas.length === 0 && (
                       <tr>
-                        <td colSpan="7" className="sin-resultados">
+                        <td colSpan="4" className="sin-resultados">
                           No hay filas válidas para previsualizar.
                         </td>
                       </tr>
@@ -229,25 +227,12 @@ export default function CargaMasivaPage() {
                 type="button"
                 className="boton boton-principal"
                 onClick={confirmarCarga}
-                disabled={enviando || filasValidas.length === 0}
+                disabled={enviando || totalValidas === 0}
               >
                 {enviando ? "Confirmando..." : "Confirmar"}
               </button>
             </div>
           </>
-        )}
-
-        {mensaje && (
-          <div className="mensaje" role="status">
-            <span>{mensaje}</span>
-            <button
-              type="button"
-              onClick={() => setMensaje("")}
-              aria-label="Cerrar"
-            >
-              ×
-            </button>
-          </div>
         )}
       </div>
     </section>
