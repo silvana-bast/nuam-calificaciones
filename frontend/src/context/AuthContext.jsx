@@ -1,167 +1,143 @@
-import { createContext, useCallback, useContext, useEffect, useState } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useState,
+} from "react";
+import { login as loginApi, obtenerUsuario } from "../api/auth";
+import { configurarHandlerSesionExpirada } from "../api/client";
 import { obtenerPermisosPorRol } from "../utils/formatters";
 
 const AuthContext = createContext(null);
 
-const STORAGE_KEY = "nuam_sesion_demo";
+function mapearRolBackend(rolBackend) {
+  switch (String(rolBackend || "").toUpperCase()) {
+    case "ADMINISTRADOR":
+      return "Admin";
+    case "CORREDOR":
+      return "Operador";
+    case "AUDITOR":
+      return "Auditor";
+    default:
+      return "Operador";
+  }
+}
 
 export function AuthProvider({ children }) {
-  const [estadoSesion, setEstadoSesion] = useState("cargando"); // 'cargando' | 'autenticado' | 'anonimo' | 'error'
+  const [estadoSesion, setEstadoSesion] = useState("cargando"); // 'cargando' | 'autenticado' | 'anonimo'
   const [token, setToken] = useState("");
-  const [tokenCsrf, setTokenCsrf] = useState("");
   const [usuario, setUsuario] = useState("");
+  const [rolBackend, setRolBackend] = useState("");
   const [rol, setRol] = useState("Operador"); // 'Operador' | 'Auditor' | 'Admin'
-  const [corredoraActiva, setCorredoraActiva] = useState("Corredora Pacífico SpA");
+  const [corredora, setCorredora] = useState(null);
+  const [corredoraActiva, setCorredoraActiva] = useState("Sin corredora");
   const [errorSesion, setErrorSesion] = useState("");
   const [accesoDenegado403, setAccesoDenegado403] = useState(false);
   const [enviandoLogin, setEnviandoLogin] = useState(false);
   const [cerrandoSesion, setCerrandoSesion] = useState(false);
 
-  const guardarSesionLocal = useCallback((datos) => {
-    try {
-      sessionStorage.setItem(STORAGE_KEY, JSON.stringify(datos));
-    } catch {
-      // Ignorar fallos de almacenamiento en modo restringido
-    }
+  const limpiarTokens = useCallback(() => {
+    sessionStorage.removeItem("access");
+    sessionStorage.removeItem("refresh");
+    setToken("");
+    setUsuario("");
+    setRolBackend("");
+    setRol("Operador");
+    setCorredora(null);
+    setCorredoraActiva("Sin corredora");
   }, []);
 
-  const limpiarSesionLocal = useCallback(() => {
-    try {
-      sessionStorage.removeItem(STORAGE_KEY);
-    } catch {
-      // Ignorar
-    }
+  const forzarCierrePorExpiracion = useCallback(() => {
+    limpiarTokens();
+    setAccesoDenegado403(false);
+    setErrorSesion("Tu sesión expiró. Inicia sesión nuevamente.");
+    setEstadoSesion("anonimo");
+  }, [limpiarTokens]);
+
+  useEffect(() => {
+    configurarHandlerSesionExpirada(forzarCierrePorExpiracion);
+  }, [forzarCierrePorExpiracion]);
+
+  const cargarPerfilDesdeMe = useCallback(async (accessActual) => {
+    const perfil = await obtenerUsuario();
+    const rolRaw = perfil?.rol || "";
+    const rolUi = mapearRolBackend(rolRaw);
+    const datosCorredora = perfil?.corredora || null;
+    const nombreCorredora = datosCorredora?.razonSocial || "Sin corredora";
+
+    setToken(accessActual);
+    setUsuario(perfil?.username || "");
+    setRolBackend(rolRaw);
+    setRol(rolUi);
+    setCorredora(datosCorredora);
+    setCorredoraActiva(nombreCorredora);
+    setEstadoSesion("autenticado");
+    setErrorSesion("");
+    return perfil;
   }, []);
 
   useEffect(() => {
     let activo = true;
 
     async function verificarSesion() {
-      try {
-        const respuestaCsrf = await fetch("/api/auth/csrf/", {
-          credentials: "include",
-        });
-        if (respuestaCsrf.ok) {
-          const datosCsrf = await respuestaCsrf.json();
-          if (activo && datosCsrf?.csrfToken) {
-            setTokenCsrf(datosCsrf.csrfToken);
-          }
-        }
-
-        const respuestaSesion = await fetch("/api/auth/session/", {
-          credentials: "include",
-        });
-        if (respuestaSesion.ok) {
-          const sesion = await respuestaSesion.json();
-          if (!activo) return;
-          if (sesion?.authenticated) {
-            setUsuario(sesion.username || "usuario.demo");
-            setRol(sesion.rol || "Operador");
-            setCorredoraActiva(sesion.corredoraActiva || "Corredora Pacífico SpA");
-            setToken(sesion.token || "sesion-activa");
-            setEstadoSesion("autenticado");
-            setErrorSesion("");
-            return;
-          }
-        }
-      } catch {
-        // Si no hay backend levantado aún, revisamos sesión local o pasamos a login limpio
+      const accessGuardado = sessionStorage.getItem("access");
+      if (!accessGuardado) {
+        if (activo) setEstadoSesion("anonimo");
+        return;
       }
 
-      if (!activo) return;
-
       try {
-        const guardada = sessionStorage.getItem(STORAGE_KEY);
-        if (guardada) {
-          const parsed = JSON.parse(guardada);
-          if (parsed?.token && parsed?.usuario) {
-            setToken(parsed.token);
-            setUsuario(parsed.usuario);
-            setRol(parsed.rol || "Operador");
-            setCorredoraActiva(parsed.corredoraActiva || "Corredora Pacífico SpA");
-            setEstadoSesion("autenticado");
-            setErrorSesion("");
-            return;
-          }
-        }
+        await cargarPerfilDesdeMe(accessGuardado);
       } catch {
-        // Ignorar JSON inválido
+        if (!activo) return;
+        limpiarTokens();
+        setEstadoSesion("anonimo");
       }
-
-      setEstadoSesion("anonimo");
     }
 
     verificarSesion();
     return () => {
       activo = false;
     };
-  }, []);
+  }, [cargarPerfilDesdeMe, limpiarTokens]);
 
-  async function ingresarSesion({ username, password, rolSeleccionado, corredoraSeleccionada }) {
+  async function ingresarSesion({ username, password }) {
     setEnviandoLogin(true);
     setErrorSesion("");
     setAccesoDenegado403(false);
 
     try {
-      const respuesta = await fetch("/api/auth/login/", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(tokenCsrf ? { "X-CSRFToken": tokenCsrf } : {}),
-        },
-        credentials: "include",
-        body: JSON.stringify({ username, password }),
-      });
+      const credenciales = await loginApi(username, password);
+      const access = credenciales?.access;
+      const refresh = credenciales?.refresh;
 
-      if (respuesta.status === 403) {
+      if (!access) {
+        setErrorSesion("No se recibió token de acceso del servidor.");
+        return false;
+      }
+
+      sessionStorage.setItem("access", access);
+      if (refresh) {
+        sessionStorage.setItem("refresh", refresh);
+      }
+
+      await cargarPerfilDesdeMe(access);
+      return { ok: true, token: access };
+    } catch (error) {
+      limpiarTokens();
+      const status = error?.response?.status;
+      const mensaje =
+        error?.mensajeNormalizado ||
+        error?.response?.data?.detail ||
+        "Credenciales inválidas o error al iniciar sesión.";
+
+      if (status === 403) {
         setAccesoDenegado403(true);
-        setErrorSesion("Acceso denegado");
-        return;
       }
-
-      if (respuesta.ok) {
-        const resultado = await respuesta.json();
-        const usuarioFinal = resultado.username || username;
-        const rolFinal = resultado.rol || rolSeleccionado || "Operador";
-        const corredoraFinal =
-          resultado.corredoraActiva || corredoraSeleccionada || "Corredora Pacífico SpA";
-        const tokenFinal = resultado.token || resultado.csrfToken || "token-sesion";
-
-        setToken(tokenFinal);
-        if (resultado.csrfToken) setTokenCsrf(resultado.csrfToken);
-        setUsuario(usuarioFinal);
-        setRol(rolFinal);
-        setCorredoraActiva(corredoraFinal);
-        setEstadoSesion("autenticado");
-        guardarSesionLocal({
-          token: tokenFinal,
-          usuario: usuarioFinal,
-          rol: rolFinal,
-          corredoraActiva: corredoraFinal,
-        });
-        return;
-      }
-
-      const resultadoError = await respuesta.json().catch(() => ({}));
-      setErrorSesion(resultadoError.error || "No se pudo iniciar sesión.");
-    } catch {
-      // Fallback ágil en modo desarrollo/demo cuando la API aún no responde
-      const usuarioDemo = username.trim() || "operador.nuam";
-      const rolDemo = rolSeleccionado || "Operador";
-      const corredoraDemo = corredoraSeleccionada || "Corredora Pacífico SpA";
-      const tokenDemo = `demo-token-${Date.now()}`;
-
-      setToken(tokenDemo);
-      setUsuario(usuarioDemo);
-      setRol(rolDemo);
-      setCorredoraActiva(corredoraDemo);
-      setEstadoSesion("autenticado");
-      guardarSesionLocal({
-        token: tokenDemo,
-        usuario: usuarioDemo,
-        rol: rolDemo,
-        corredoraActiva: corredoraDemo,
-      });
+      setErrorSesion(mensaje);
+      setEstadoSesion("anonimo");
+      return false;
     } finally {
       setEnviandoLogin(false);
     }
@@ -170,19 +146,11 @@ export function AuthProvider({ children }) {
   async function cerrarSesion() {
     setCerrandoSesion(true);
     try {
-      await fetch("/api/auth/logout/", {
-        method: "POST",
-        headers: tokenCsrf ? { "X-CSRFToken": tokenCsrf } : {},
-        credentials: "include",
-      });
-    } catch {
-      // Ignorar error de red en logout demo
-    } finally {
-      limpiarSesionLocal();
-      setToken("");
-      setUsuario("");
+      limpiarTokens();
       setAccesoDenegado403(false);
+      setErrorSesion("");
       setEstadoSesion("anonimo");
+    } finally {
       setCerrandoSesion(false);
     }
   }
@@ -194,12 +162,11 @@ export function AuthProvider({ children }) {
       value={{
         estadoSesion,
         token,
-        tokenCsrf,
         usuario,
         rol,
+        rolBackend,
+        corredora,
         corredoraActiva,
-        setCorredoraActiva,
-        setRol,
         permisos,
         errorSesion,
         accesoDenegado403,
