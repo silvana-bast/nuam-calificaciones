@@ -15,9 +15,52 @@ export function formatearFactor8(valor) {
   return normalizado.toFixed(8).replace(".", ",");
 }
 
+export function obtenerFactorPrincipal(fila) {
+  const factores = fila?.factores;
+  if (factores && typeof factores === "object") {
+    if (factores.col8 !== undefined) return factores.col8;
+    const clavesOrdenadas = Object.keys(factores).sort((a, b) => {
+      const na = Number(a.replace(/\D+/g, "")) || 0;
+      const nb = Number(b.replace(/\D+/g, "")) || 0;
+      return na - nb;
+    });
+    if (clavesOrdenadas.length > 0) {
+      return factores[clavesOrdenadas[0]];
+    }
+  }
+
+  if (fila?.factor !== undefined) {
+    return fila.factor;
+  }
+
+  return null;
+}
+
 export function calcularSumaFactores(fila) {
-  if (typeof fila?.sumaFactores === "number" && !Number.isNaN(fila.sumaFactores)) {
-    return fila.sumaFactores;
+  if (
+    fila?.sumaFactores !== null &&
+    fila?.sumaFactores !== undefined &&
+    fila?.sumaFactores !== ""
+  ) {
+    const desdeBackend =
+      typeof fila.sumaFactores === "number"
+        ? fila.sumaFactores
+        : Number(String(fila.sumaFactores).trim().replace(",", "."));
+    if (!Number.isNaN(desdeBackend)) {
+      return desdeBackend;
+    }
+  }
+
+  const factores = fila?.factores;
+  if (factores && typeof factores === "object") {
+    return Object.values(factores).reduce((acc, raw) => {
+      if (raw === null || raw === undefined || raw === "") return acc;
+      const num =
+        typeof raw === "number"
+          ? raw
+          : Number(String(raw).trim().replace(",", "."));
+      return Number.isNaN(num) ? acc : acc + num;
+    }, 0);
   }
 
   const posiblesClaves = [
@@ -43,7 +86,11 @@ export function formatearSumaFactores(fila) {
 
 export function normalizarOrigen(origen) {
   const limpio = String(origen || "").trim().toLowerCase();
-  if (limpio === "bolsa" || limpio === "corredor") {
+  if (
+    limpio.includes("bolsa") ||
+    limpio.includes("oficial") ||
+    limpio === "corredor"
+  ) {
     return { etiqueta: "Bolsa", variante: "bolsa" };
   }
   if (limpio === "manual" || limpio === "sistema") {
@@ -58,15 +105,15 @@ export function esCalificacionOficial(fila) {
 
 export function obtenerPermisosPorRol(rol) {
   const rolNormalizado = String(rol || "Operador").trim();
-  const esAuditor = rolNormalizado.toLowerCase() === "auditor";
-  const esAdmin = rolNormalizado.toLowerCase() === "admin";
+  const lower = rolNormalizado.toLowerCase();
+  const esOperador = lower === "operador" || lower === "corredor";
 
   return {
     rol: rolNormalizado,
-    puedeIngresar: !esAuditor,
-    puedeCargaMasiva: !esAuditor,
-    puedeEditar: !esAdmin,
-    puedeEliminar: !esAdmin,
-    puedeCrearAjuste: !esAuditor,
+    puedeIngresar: esOperador,
+    puedeCargaMasiva: esOperador,
+    puedeEditar: esOperador,
+    puedeEliminar: esOperador,
+    puedeCrearAjuste: esOperador,
   };
 }
