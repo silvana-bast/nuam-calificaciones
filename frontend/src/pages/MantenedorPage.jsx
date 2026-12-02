@@ -1,12 +1,16 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
-import { obtenerCalificaciones } from "../services/calificacionesService";
+import {
+  eliminarCalificacion,
+  listarCalificaciones,
+} from "../api/calificaciones";
 import {
   esCalificacionOficial,
   formatearFactor8,
   formatearSumaFactores,
   normalizarOrigen,
+  obtenerFactorPrincipal,
 } from "../utils/formatters";
 
 export default function MantenedorPage() {
@@ -22,53 +26,63 @@ export default function MantenedorPage() {
   const [filas, setFilas] = useState([]);
   const [grillaVaciada, setGrillaVaciada] = useState(false);
   const [cargando, setCargando] = useState(true);
-  const [mercado, setMercado] = useState("Acciones");
+  const [mercado, setMercado] = useState("Todos");
   const [origenFiltro, setOrigenFiltro] = useState("Todos");
   const [periodo, setPeriodo] = useState("2025");
   const [busqueda, setBusqueda] = useState("");
   const [mensaje, setMensaje] = useState("");
+  const [errorCarga, setErrorCarga] = useState("");
+
+  const cargarDatos = useCallback(async () => {
+    setCargando(true);
+    setGrillaVaciada(false);
+    setErrorCarga("");
+    try {
+      const data = await listarCalificaciones({
+        ejercicio: periodo !== "Todos" ? periodo : "",
+        mercado: mercado !== "Todos" ? mercado : "",
+        instrumento: busqueda.trim(),
+      });
+      setFilas(data);
+    } catch (error) {
+      const status = error?.response?.status;
+      const msgError =
+        error?.mensajeNormalizado || "No se pudieron cargar las calificaciones.";
+      if (status === 403) {
+        setAccesoDenegado403(msgError);
+        setErrorCarga(msgError);
+        return;
+      }
+      if (status === 401) {
+        await cerrarSesion();
+        navigate("/login", { replace: true });
+        return;
+      }
+      setErrorCarga(msgError);
+    } finally {
+      setCargando(false);
+    }
+  }, [
+    periodo,
+    mercado,
+    busqueda,
+    navigate,
+    setAccesoDenegado403,
+    cerrarSesion,
+  ]);
 
   useEffect(() => {
-    let activo = true;
-
-    async function cargar() {
-      setCargando(true);
-      setGrillaVaciada(false);
-      setMensaje("");
-      try {
-        const data = await obtenerCalificaciones({ token, corredoraActiva });
-        if (!activo) return;
-        setFilas(data);
-      } catch (error) {
-        if (!activo) return;
-        if (error?.status === 403) {
-          setAccesoDenegado403(true);
-          setMensaje("Acceso denegado");
-          return;
-        }
-        if (error?.status === 401) {
-          await cerrarSesion();
-          navigate("/login", { replace: true });
-          return;
-        }
-        setMensaje("No se pudieron cargar las calificaciones.");
-      } finally {
-        if (activo) setCargando(false);
-      }
-    }
-
-    cargar();
-    return () => {
-      activo = false;
-    };
-  }, [token, corredoraActiva, navigate, setAccesoDenegado403, cerrarSesion]);
+    if (!token) return;
+    cargarDatos();
+  }, [token, cargarDatos]);
 
   const resultados = useMemo(() => {
     if (grillaVaciada) return [];
 
     return filas.filter((fila) => {
       const coincideMercado =
-        mercado === "Todos" || fila.mercado === mercado;
+        mercado === "Todos" ||
+        String(fila.mercado || "").toLowerCase() === mercado.toLowerCase();
       const coincidePeriodo =
         periodo === "Todos" || String(fila.ejercicio) === periodo;
       const infoOrigen = normalizarOrigen(fila.origen);
@@ -95,16 +109,18 @@ export default function MantenedorPage() {
     setGrillaVaciada(true);
     setBusqueda("");
     setOrigenFiltro("Todos");
+    setErrorCarga("");
     setMensaje("Grilla vaciada.");
   }
 
   function restablecerFiltros() {
     setGrillaVaciada(false);
-    setMercado("Acciones");
+    setMercado("Todos");
     setOrigenFiltro("Todos");
     setPeriodo("2025");
     setBusqueda("");
     setMensaje("");
+    setErrorCarga("");
   }
 
   function handleEditarOCrearAjuste(fila) {
@@ -121,7 +137,7 @@ export default function MantenedorPage() {
     navigate(`/ingreso/${fila.id}`, { state: { registro: fila } });
   }
 
-  function handleEliminar(fila) {
+  async function handleEliminar(fila) {
     if (!permisos.puedeEliminar) {
       setMensaje("Acceso denegado: tu rol no puede eliminar calificaciones.");
       return;
@@ -132,8 +148,19 @@ export default function MantenedorPage() {
     );
     if (!ok) return;
 
-    setFilas((prev) => prev.filter((item) => item.id !== fila.id));
-    setMensaje(`Calificación ${fila.instrumento} eliminada.`);
+    try {
+      await eliminarCalificacion(fila.id);
+      setFilas((prev) => prev.filter((item) => item.id !== fila.id));
+      setMensaje(`Calificación ${fila.instrumento} eliminada.`);
+    } catch (error) {
+      const status = error?.response?.status;
+      const msgError =
+        error?.mensajeNormalizado || "No se pudo eliminar la calificación.";
+      if (status === 403) {
+        setAccesoDenegado403(msgError);
+      }
+      setMensaje(msgError);
+    }
   }
 
   return (
@@ -161,10 +188,10 @@ export default function MantenedorPage() {
         <label>
           Mercado
           <select value={mercado} onChange={(e) => setMercado(e.target.value)}>
+            <option value="Todos">Todos los mercados</option>
             <option value="Acciones">Acciones</option>
             <option value="CFI">CFI</option>
             <option value="Fondos mutuos">Fondos mutuos</option>
-            <option value="Todos">Todos los mercados</option>
           </select>
         </label>
 
@@ -208,7 +235,7 @@ export default function MantenedorPage() {
             className="boton boton-principal"
             onClick={() => {
               setGrillaVaciada(false);
-              setMensaje(`${resultados.length} calificación(es) encontrada(s).`);
+              cargarDatos();
             }}
           >
             Buscar
@@ -232,6 +259,19 @@ export default function MantenedorPage() {
         <p className="sin-resultados" role="status">
           Cargando calificaciones...
         </p>
+      ) : errorCarga ? (
+        <div className="estado-vacio">
+          <p className="sin-resultados" role="alert">
+            {errorCarga}
+          </p>
+          <button
+            type="button"
+            className="boton boton-secundario"
+            onClick={cargarDatos}
+          >
+            Reintentar
+          </button>
+        </div>
       ) : resultados.length === 0 ? (
         <div className="estado-vacio">
           <p className="sin-resultados">No se encontraron calificaciones</p>
@@ -245,7 +285,6 @@ export default function MantenedorPage() {
         </div>
       ) : (
         <>
-          {/* Vista tabla (escritorio >= 768px) */}
           <div className="tabla-contenedor vista-escritorio">
             <table>
               <thead>
@@ -258,7 +297,7 @@ export default function MantenedorPage() {
                   <th>ISFUT</th>
                   <th>Origen</th>
                   <th>Estado</th>
-                  <th>Factor act.</th>
+                  <th>Factor col. 8</th>
                   <th>Suma factores</th>
                   <th>Acciones</th>
                 </tr>
@@ -285,14 +324,17 @@ export default function MantenedorPage() {
                       </td>
                       <td>
                         {oficial ? (
-                          <span className="etiqueta-oficial" title="Calificación oficial">
+                          <span
+                            className="etiqueta-oficial"
+                            title="Calificación oficial"
+                          >
                             🔒 Oficial
                           </span>
                         ) : (
                           <span className="etiqueta-borrador">Borrador</span>
                         )}
                       </td>
-                      <td>{formatearFactor8(fila.factor)}</td>
+                      <td>{formatearFactor8(obtenerFactorPrincipal(fila))}</td>
                       <td>
                         <strong>{formatearSumaFactores(fila)}</strong>
                       </td>
@@ -336,7 +378,6 @@ export default function MantenedorPage() {
             </table>
           </div>
 
-          {/* Vista tarjetas (< 768px) */}
           <div className="vista-tarjetas">
             {resultados.map((fila) => {
               const infoOrigen = normalizarOrigen(fila.origen);
