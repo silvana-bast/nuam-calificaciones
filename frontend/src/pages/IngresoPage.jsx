@@ -526,6 +526,7 @@ export default function IngresoPage() {
 
           {paso < 3 ? (
             <button
+              key="siguiente"
               type="button"
               className="boton boton-principal"
               onClick={avanzarPaso}
@@ -534,6 +535,7 @@ export default function IngresoPage() {
             </button>
           ) : (
             <button
+              key="confirmar"
               type="submit"
               className="boton boton-principal"
               disabled={guardando}
