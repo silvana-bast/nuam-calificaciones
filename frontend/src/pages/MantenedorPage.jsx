@@ -1,148 +1,138 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Fragment, useCallback, useEffect, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import {
   eliminarCalificacion,
   listarCalificaciones,
 } from "../api/calificaciones";
 import {
+  MERCADOS,
   esCalificacionOficial,
+  etiquetaMercado,
   formatearFactor8,
+  formatearMonto,
   formatearSumaFactores,
   normalizarOrigen,
   obtenerFactorPrincipal,
 } from "../utils/formatters";
 
+const FILTROS_INICIALES = {
+  mercado: "Todos",
+  origen: "Todos",
+  periodo: "Todos",
+  busqueda: "",
+};
+
+function periodosDisponibles() {
+  const actual = new Date().getFullYear();
+  return [actual + 1, actual, actual - 1, actual - 2].map(String);
+}
+
+function columnasOrdenadas(fila) {
+  const claves = new Set([
+    ...Object.keys(fila?.factores || {}),
+    ...Object.keys(fila?.montos || {}),
+  ]);
+  return [...claves].sort(
+    (a, b) => Number(a.replace(/\D+/g, "")) - Number(b.replace(/\D+/g, ""))
+  );
+}
+
 export default function MantenedorPage() {
   const {
     token,
+    corredora,
     corredoraActiva,
     permisos,
     setAccesoDenegado403,
-    cerrarSesion,
   } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
 
   const [filas, setFilas] = useState([]);
-  const [grillaVaciada, setGrillaVaciada] = useState(false);
   const [cargando, setCargando] = useState(true);
-  const [mercado, setMercado] = useState("Todos");
-  const [origenFiltro, setOrigenFiltro] = useState("Todos");
-  const [periodo, setPeriodo] = useState("2025");
-  const [busqueda, setBusqueda] = useState("");
+  const [filtros, setFiltros] = useState(FILTROS_INICIALES);
+  // La búsqueda de texto se aplica con «Buscar» o Enter, no en cada tecla.
+  const [busquedaAplicada, setBusquedaAplicada] = useState("");
   const [mensaje, setMensaje] = useState("");
   const [errorCarga, setErrorCarga] = useState("");
+  const [expandida, setExpandida] = useState(null);
+
+  // Mensaje de éxito al volver desde el formulario de ingreso/edición.
+  useEffect(() => {
+    const exito = location.state?.mensajeExito;
+    if (exito) {
+      setMensaje(exito);
+      navigate(location.pathname, { replace: true, state: null });
+    }
+  }, [location.state, location.pathname, navigate]);
 
   const cargarDatos = useCallback(async () => {
     setCargando(true);
-    setGrillaVaciada(false);
     setErrorCarga("");
     try {
       const data = await listarCalificaciones({
-        ejercicio: periodo !== "Todos" ? periodo : "",
-        mercado: mercado !== "Todos" ? mercado : "",
-        instrumento: busqueda.trim(),
+        ejercicio: filtros.periodo !== "Todos" ? filtros.periodo : "",
+        mercado: filtros.mercado !== "Todos" ? filtros.mercado : "",
+        origen: filtros.origen !== "Todos" ? filtros.origen : "",
+        q: busquedaAplicada.trim(),
       });
       setFilas(data);
     } catch (error) {
       const status = error?.response?.status;
       const msgError =
         error?.mensajeNormalizado || "No se pudieron cargar las calificaciones.";
-      if (status === 403) {
-        setAccesoDenegado403(msgError);
-        setErrorCarga(msgError);
-        return;
-      }
-      if (status === 401) {
-        await cerrarSesion();
-        navigate("/login", { replace: true });
-        return;
-      }
+      if (status === 403) setAccesoDenegado403(msgError);
+      setFilas([]);
       setErrorCarga(msgError);
     } finally {
       setCargando(false);
     }
-  }, [
-    periodo,
-    mercado,
-    busqueda,
-    navigate,
-    setAccesoDenegado403,
-    cerrarSesion,
-  ]);
+  }, [filtros.periodo, filtros.mercado, filtros.origen, busquedaAplicada, setAccesoDenegado403]);
 
   useEffect(() => {
     if (!token) return;
     cargarDatos();
   }, [token, cargarDatos]);
 
-  const resultados = useMemo(() => {
-    if (grillaVaciada) return [];
+  function cambiarFiltro(campo, valor) {
+    setFiltros((prev) => ({ ...prev, [campo]: valor }));
+  }
 
-    return filas.filter((fila) => {
-      const coincideMercado =
-        mercado === "Todos" ||
-        String(fila.mercado || "").toLowerCase() === mercado.toLowerCase();
-      const coincidePeriodo =
-        periodo === "Todos" || String(fila.ejercicio) === periodo;
-      const infoOrigen = normalizarOrigen(fila.origen);
-      const coincideOrigen =
-        origenFiltro === "Todos" ||
-        infoOrigen.etiqueta.toLowerCase() === origenFiltro.toLowerCase() ||
-        String(fila.origen).toLowerCase() === origenFiltro.toLowerCase();
-      const texto = busqueda.trim().toLowerCase();
-      const coincideBusqueda =
-        !texto ||
-        String(fila.instrumento || "").toLowerCase().includes(texto) ||
-        String(fila.descripcion || "").toLowerCase().includes(texto);
-
-      return (
-        coincideMercado &&
-        coincidePeriodo &&
-        coincideOrigen &&
-        coincideBusqueda
-      );
-    });
-  }, [filas, grillaVaciada, mercado, origenFiltro, periodo, busqueda]);
-
-  function limpiarGrilla() {
-    setGrillaVaciada(true);
-    setBusqueda("");
-    setOrigenFiltro("Todos");
-    setErrorCarga("");
-    setMensaje("Grilla vaciada.");
+  function buscar(evento) {
+    evento?.preventDefault();
+    if (filtros.busqueda !== busquedaAplicada) {
+      setBusquedaAplicada(filtros.busqueda);
+    } else {
+      cargarDatos();
+    }
   }
 
   function restablecerFiltros() {
-    setGrillaVaciada(false);
-    setMercado("Todos");
-    setOrigenFiltro("Todos");
-    setPeriodo("2025");
-    setBusqueda("");
+    setFiltros(FILTROS_INICIALES);
+    setBusquedaAplicada("");
     setMensaje("");
     setErrorCarga("");
   }
 
-  function handleEditarOCrearAjuste(fila) {
-    if (esCalificacionOficial(fila)) {
-      navigate(`/ingreso/${fila.id}?modo=ajuste`, { state: { registro: fila } });
-      return;
-    }
+  // Un corredor solo edita/elimina SUS calificaciones; las oficiales nunca.
+  function esPropia(fila) {
+    return (
+      !esCalificacionOficial(fila) &&
+      corredora?.id !== undefined &&
+      fila.corredoraId === corredora.id
+    );
+  }
 
-    if (!permisos.puedeEditar) {
-      setMensaje("Acceso denegado: tu rol no puede editar calificaciones.");
-      return;
-    }
-
+  function handleEditar(fila) {
     navigate(`/ingreso/${fila.id}`, { state: { registro: fila } });
   }
 
-  async function handleEliminar(fila) {
-    if (!permisos.puedeEliminar) {
-      setMensaje("Acceso denegado: tu rol no puede eliminar calificaciones.");
-      return;
-    }
+  function handleCrearAjuste(fila) {
+    navigate(`/ingreso/${fila.id}?modo=ajuste`, { state: { registro: fila } });
+  }
 
+  async function handleEliminar(fila) {
     const ok = window.confirm(
       `¿Deseas eliminar la calificación de ${fila.instrumento} (secuencia ${fila.secuencia})?`
     );
@@ -150,17 +140,81 @@ export default function MantenedorPage() {
 
     try {
       await eliminarCalificacion(fila.id);
-      setFilas((prev) => prev.filter((item) => item.id !== fila.id));
       setMensaje(`Calificación ${fila.instrumento} eliminada.`);
+      await cargarDatos();
     } catch (error) {
       const status = error?.response?.status;
       const msgError =
         error?.mensajeNormalizado || "No se pudo eliminar la calificación.";
-      if (status === 403) {
-        setAccesoDenegado403(msgError);
-      }
-      setMensaje(msgError);
+      if (status === 403) setAccesoDenegado403(msgError);
+      setMensaje(`Error: ${msgError}`);
     }
+  }
+
+  function botonesAcciones(fila) {
+    const oficial = esCalificacionOficial(fila);
+    return (
+      <>
+        <button
+          type="button"
+          className="boton boton-secundario boton-sm"
+          onClick={() => setExpandida(expandida === fila.id ? null : fila.id)}
+        >
+          {expandida === fila.id ? "Ocultar" : "Detalle"}
+        </button>
+        {oficial && permisos.puedeCrearAjuste && (
+          <button
+            type="button"
+            className="boton boton-secundario boton-sm"
+            onClick={() => handleCrearAjuste(fila)}
+          >
+            Crear ajuste
+          </button>
+        )}
+        {esPropia(fila) && permisos.puedeEditar && (
+          <button
+            type="button"
+            className="boton boton-secundario boton-sm"
+            onClick={() => handleEditar(fila)}
+          >
+            Editar
+          </button>
+        )}
+        {esPropia(fila) && permisos.puedeEliminar && (
+          <button
+            type="button"
+            className="boton boton-peligro boton-sm"
+            onClick={() => handleEliminar(fila)}
+          >
+            Eliminar
+          </button>
+        )}
+      </>
+    );
+  }
+
+  function tablaDetalle(fila) {
+    const columnas = columnasOrdenadas(fila);
+    return (
+      <table>
+        <thead>
+          <tr>
+            <th>Columna</th>
+            <th>Monto</th>
+            <th>Factor</th>
+          </tr>
+        </thead>
+        <tbody>
+          {columnas.map((col) => (
+            <tr key={col}>
+              <td>{col.replace("col", "Columna ")}</td>
+              <td>{formatearMonto(fila.montos?.[col])}</td>
+              <td>{formatearFactor8(fila.factores?.[col])}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    );
   }
 
   return (
@@ -184,22 +238,27 @@ export default function MantenedorPage() {
         </div>
       </div>
 
-      <div className="filtros">
+      <form className="filtros" onSubmit={buscar}>
         <label>
           Mercado
-          <select value={mercado} onChange={(e) => setMercado(e.target.value)}>
+          <select
+            value={filtros.mercado}
+            onChange={(e) => cambiarFiltro("mercado", e.target.value)}
+          >
             <option value="Todos">Todos los mercados</option>
-            <option value="Acciones">Acciones</option>
-            <option value="CFI">CFI</option>
-            <option value="Fondos mutuos">Fondos mutuos</option>
+            {MERCADOS.map((m) => (
+              <option key={m.valor} value={m.valor}>
+                {m.etiqueta}
+              </option>
+            ))}
           </select>
         </label>
 
         <label>
           Origen
           <select
-            value={origenFiltro}
-            onChange={(e) => setOrigenFiltro(e.target.value)}
+            value={filtros.origen}
+            onChange={(e) => cambiarFiltro("origen", e.target.value)}
           >
             <option value="Todos">Todos los orígenes</option>
             <option value="Bolsa">Bolsa</option>
@@ -210,49 +269,61 @@ export default function MantenedorPage() {
 
         <label>
           Período
-          <select value={periodo} onChange={(e) => setPeriodo(e.target.value)}>
-            <option value="2025">2025</option>
-            <option value="2024">2024</option>
+          <select
+            value={filtros.periodo}
+            onChange={(e) => cambiarFiltro("periodo", e.target.value)}
+          >
             <option value="Todos">Todos los períodos</option>
+            {periodosDisponibles().map((anio) => (
+              <option key={anio} value={anio}>
+                {anio}
+              </option>
+            ))}
           </select>
         </label>
 
         <label className="campo-busqueda">
           Buscar instrumento o descripción
           <input
-            value={busqueda}
-            onChange={(e) => {
-              setGrillaVaciada(false);
-              setBusqueda(e.target.value);
-            }}
+            value={filtros.busqueda}
+            onChange={(e) => cambiarFiltro("busqueda", e.target.value)}
             placeholder="Ej.: COPEC"
           />
         </label>
 
         <div className="acciones-filtro">
-          <button
-            type="button"
-            className="boton boton-principal"
-            onClick={() => {
-              setGrillaVaciada(false);
-              cargarDatos();
-            }}
-          >
+          <button type="submit" className="boton boton-principal">
             Buscar
           </button>
           <button
             type="button"
             className="boton boton-secundario"
-            onClick={limpiarGrilla}
+            onClick={restablecerFiltros}
           >
             Limpiar
           </button>
         </div>
-      </div>
+      </form>
+
+      {mensaje && (
+        <div
+          className={mensaje.startsWith("Error") ? "mensaje mensaje-error" : "mensaje"}
+          role="status"
+        >
+          <span>{mensaje}</span>
+          <button
+            type="button"
+            onClick={() => setMensaje("")}
+            aria-label="Cerrar mensaje"
+          >
+            ×
+          </button>
+        </div>
+      )}
 
       <div className="resumen">
         <span>Corredora: {corredoraActiva}</span>
-        <strong>{resultados.length} registros</strong>
+        <strong>{filas.length} registros</strong>
       </div>
 
       {cargando ? (
@@ -272,7 +343,7 @@ export default function MantenedorPage() {
             Reintentar
           </button>
         </div>
-      ) : resultados.length === 0 ? (
+      ) : filas.length === 0 ? (
         <div className="estado-vacio">
           <p className="sin-resultados">No se encontraron calificaciones</p>
           <button
@@ -290,6 +361,7 @@ export default function MantenedorPage() {
               <thead>
                 <tr>
                   <th>Ejercicio</th>
+                  <th>Mercado</th>
                   <th>Instrumento</th>
                   <th>Fecha pago</th>
                   <th>Descripción</th>
@@ -303,75 +375,48 @@ export default function MantenedorPage() {
                 </tr>
               </thead>
               <tbody>
-                {resultados.map((fila) => {
+                {filas.map((fila) => {
                   const infoOrigen = normalizarOrigen(fila.origen);
                   const oficial = esCalificacionOficial(fila);
 
                   return (
-                    <tr key={fila.id}>
-                      <td>{fila.ejercicio}</td>
-                      <td>
-                        <strong>{fila.instrumento}</strong>
-                      </td>
-                      <td>{fila.fechaPago}</td>
-                      <td>{fila.descripcion}</td>
-                      <td>{fila.secuencia}</td>
-                      <td>{fila.isfut}</td>
-                      <td>
-                        <span className={`origen origen-${infoOrigen.variante}`}>
-                          {infoOrigen.etiqueta}
-                        </span>
-                      </td>
-                      <td>
-                        {oficial ? (
-                          <span
-                            className="etiqueta-oficial"
-                            title="Calificación oficial"
-                          >
-                            🔒 Oficial
+                    <Fragment key={fila.id}>
+                      <tr>
+                        <td>{fila.ejercicio}</td>
+                        <td>{etiquetaMercado(fila.mercado)}</td>
+                        <td>
+                          <strong>{fila.instrumento}</strong>
+                        </td>
+                        <td>{fila.fechaPago}</td>
+                        <td>{fila.descripcion}</td>
+                        <td>{fila.secuencia}</td>
+                        <td>{fila.isfut}</td>
+                        <td>
+                          <span className={`origen origen-${infoOrigen.variante}`}>
+                            {infoOrigen.etiqueta}
                           </span>
-                        ) : (
-                          <span className="etiqueta-borrador">Borrador</span>
-                        )}
-                      </td>
-                      <td>{formatearFactor8(obtenerFactorPrincipal(fila))}</td>
-                      <td>
-                        <strong>{formatearSumaFactores(fila)}</strong>
-                      </td>
-                      <td className="celda-acciones">
-                        {oficial ? (
-                          permisos.puedeCrearAjuste && (
-                            <button
-                              type="button"
-                              className="boton boton-secundario boton-sm"
-                              onClick={() => handleEditarOCrearAjuste(fila)}
-                            >
-                              Crear ajuste
-                            </button>
-                          )
-                        ) : (
-                          permisos.puedeEditar && (
-                            <button
-                              type="button"
-                              className="boton boton-secundario boton-sm"
-                              onClick={() => handleEditarOCrearAjuste(fila)}
-                            >
-                              Editar
-                            </button>
-                          )
-                        )}
-
-                        {permisos.puedeEliminar && (
-                          <button
-                            type="button"
-                            className="boton boton-peligro boton-sm"
-                            onClick={() => handleEliminar(fila)}
-                          >
-                            Eliminar
-                          </button>
-                        )}
-                      </td>
-                    </tr>
+                        </td>
+                        <td>
+                          {oficial ? (
+                            <span className="etiqueta-oficial" title="Calificación oficial">
+                              🔒 Oficial
+                            </span>
+                          ) : (
+                            <span className="etiqueta-borrador">Propia</span>
+                          )}
+                        </td>
+                        <td>{formatearFactor8(obtenerFactorPrincipal(fila))}</td>
+                        <td>
+                          <strong>{formatearSumaFactores(fila)}</strong>
+                        </td>
+                        <td className="celda-acciones">{botonesAcciones(fila)}</td>
+                      </tr>
+                      {expandida === fila.id && (
+                        <tr>
+                          <td colSpan="12">{tablaDetalle(fila)}</td>
+                        </tr>
+                      )}
+                    </Fragment>
                   );
                 })}
               </tbody>
@@ -379,7 +424,7 @@ export default function MantenedorPage() {
           </div>
 
           <div className="vista-tarjetas">
-            {resultados.map((fila) => {
+            {filas.map((fila) => {
               const infoOrigen = normalizarOrigen(fila.origen);
               const oficial = esCalificacionOficial(fila);
 
@@ -402,72 +447,36 @@ export default function MantenedorPage() {
 
                   <div className="tarjeta-meta">
                     <span>
+                      <strong>Mercado:</strong> {etiquetaMercado(fila.mercado)}
+                    </span>
+                    <span>
                       <strong>Fecha pago:</strong> {fila.fechaPago}
                     </span>
                     <span>
                       <strong>ISFUT:</strong> {fila.isfut}
                     </span>
                     <span>
-                      <strong>Estado:</strong>{" "}
-                      {oficial ? "🔒 Oficial" : "Borrador"}
+                      <strong>Estado:</strong> {oficial ? "🔒 Oficial" : "Propia"}
                     </span>
                     <span>
-                      <strong>Suma factores:</strong>{" "}
-                      {formatearSumaFactores(fila)}
+                      <strong>Factor col. 8:</strong>{" "}
+                      {formatearFactor8(obtenerFactorPrincipal(fila))}
+                    </span>
+                    <span>
+                      <strong>Suma factores:</strong> {formatearSumaFactores(fila)}
                     </span>
                   </div>
 
-                  <div className="tarjeta-acciones">
-                    {oficial ? (
-                      permisos.puedeCrearAjuste && (
-                        <button
-                          type="button"
-                          className="boton boton-secundario boton-sm"
-                          onClick={() => handleEditarOCrearAjuste(fila)}
-                        >
-                          Crear ajuste
-                        </button>
-                      )
-                    ) : (
-                      permisos.puedeEditar && (
-                        <button
-                          type="button"
-                          className="boton boton-secundario boton-sm"
-                          onClick={() => handleEditarOCrearAjuste(fila)}
-                        >
-                          Editar
-                        </button>
-                      )
-                    )}
+                  {expandida === fila.id && (
+                    <div className="tabla-contenedor">{tablaDetalle(fila)}</div>
+                  )}
 
-                    {permisos.puedeEliminar && (
-                      <button
-                        type="button"
-                        className="boton boton-peligro boton-sm"
-                        onClick={() => handleEliminar(fila)}
-                      >
-                        Eliminar
-                      </button>
-                    )}
-                  </div>
+                  <div className="tarjeta-acciones">{botonesAcciones(fila)}</div>
                 </article>
               );
             })}
           </div>
         </>
-      )}
-
-      {mensaje && (
-        <div className="mensaje" role="status">
-          <span>{mensaje}</span>
-          <button
-            type="button"
-            onClick={() => setMensaje("")}
-            aria-label="Cerrar mensaje"
-          >
-            ×
-          </button>
-        </div>
       )}
     </section>
   );

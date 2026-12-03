@@ -129,3 +129,84 @@ def test_put_y_delete_propios(datos):
     assert not Calificacion.objects.filter(pk=cal_id).exists()
     acciones = list(RegistroAuditoria.objects.order_by("id").values_list("accion", flat=True))
     assert acciones == ["CREAR", "MODIFICAR", "ELIMINAR"]
+
+
+# ---------------------------------------------------------------- ingreso sin ID de evento
+
+def body_hdu(**cambios):
+    """Formulario /ingreso tal como lo envía el frontend: datos del evento + montos 8–19."""
+    body = {
+        "mercado": "ACN", "instrumento": "EMPRESA-HDU", "ejercicio": 2025, "secuencia": 10501,
+        "fechaPago": "15-05-2025", "descripcion": "Dividendo HDU", "isfut": "No",
+        "montos": montos_pf01(),
+    }
+    body.update(cambios)
+    return body
+
+
+def test_post_sin_id_evento_crea_evento_y_calificacion(datos):
+    client = cliente_logueado("corredor_a")
+    usuario = Usuario.objects.get(username="corredor_a")
+
+    r = client.post(URL, body_hdu(), format="json")
+    assert r.status_code == 201, r.data
+    assert r.data["factores"]["col8"] == "0.52277431"
+    assert Decimal(r.data["sumaFactores"]) <= 1
+    assert r.data["corredoraId"] == usuario.corredor_id
+    assert r.data["oficial"] is False
+
+    cal = Calificacion.objects.get(pk=r.data["id"])
+    assert cal.corredor_id == usuario.corredor_id  # nunca NULL (oficial)
+    evento = cal.evento
+    assert (evento.instrumento.nemotecnico, evento.ejercicio, evento.secuencia) == ("EMPRESA-HDU", 2025, 10501)
+    assert evento.descripcion == "Dividendo HDU"
+
+    # Aparece en la grilla del corredor (GET), también con filtros
+    ids = [c["id"] for c in client.get(URL).data]
+    assert cal.id in ids
+    ids = [c["id"] for c in client.get(URL, {"ejercicio": 2025, "mercado": "ACN", "origen": "Manual",
+                                             "q": "hdu"}).data]
+    assert ids == [cal.id]
+
+    # Repetir: no duplica el evento (RF11) ni la calificación
+    r = client.post(URL, body_hdu(mercado="Acciones"), format="json")
+    assert r.status_code == 200, r.data
+    assert EventoCapital.objects.filter(secuencia=10501).count() == 1
+    assert propias(usuario).count() == 1
+
+
+def test_post_reutiliza_evento_existente(datos):
+    client = cliente_logueado("corredor_a")
+    antes = EventoCapital.objects.count()
+    r = client.post(URL, body_hdu(instrumento="COPEC", ejercicio=2026, secuencia=10452), format="json")
+    assert r.status_code == 201, r.data
+    assert EventoCapital.objects.count() == antes
+    assert Calificacion.objects.get(pk=r.data["id"]).evento_id == datos.id
+
+
+@pytest.mark.parametrize("cambios, mensaje", [
+    ({"secuencia": 10000}, "La secuencia debe ser mayor a 10.000"),
+    ({"instrumento": "NO-EXISTE"}, "El instrumento NO-EXISTE no existe en el mercado ACN"),
+    ({"mercado": "XX"}, "El mercado debe ser ACN, CFI o FM"),
+    ({"fechaPago": "2025/99/99"}, "La fecha de pago debe tener formato dd-mm-aaaa"),
+    ({"montos": {str(c): "0" for c in range(8, 20)}}, "No hay montos para calcular"),
+])
+def test_post_sin_id_evento_errores_no_graban(datos, cambios, mensaje):
+    client = cliente_logueado("corredor_a")
+    antes = (EventoCapital.objects.count(), Calificacion.objects.count())
+    r = client.post(URL, body_hdu(**cambios), format="json")
+    assert r.status_code == 400
+    assert r.data["error"] == mensaje
+    assert (EventoCapital.objects.count(), Calificacion.objects.count()) == antes
+
+
+def test_corredor_b_no_ve_ni_edita_lo_de_corredor_a(datos):
+    a = cliente_logueado("corredor_a")
+    cal_id = a.post(URL, body_hdu(), format="json").data["id"]
+
+    b = cliente_logueado("corredor_b")
+    assert cal_id not in [c["id"] for c in b.get(URL).data]
+    assert b.get(f"{URL}/{cal_id}").status_code in (403, 404)
+    assert b.put(f"{URL}/{cal_id}", {"montos": montos_pf01()}, format="json").status_code in (403, 404)
+    assert b.delete(f"{URL}/{cal_id}").status_code in (403, 404)
+    assert Calificacion.objects.filter(pk=cal_id).exists()

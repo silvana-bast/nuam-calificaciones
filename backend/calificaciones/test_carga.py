@@ -274,3 +274,23 @@ def test_auditoria_eliminar_conserva_instrumento(datos):
     assert a.delete(f"/api/v1/calificaciones/{una.id}").status_code == 204
     eliminar = cliente("auditor_nuam").get(URL_AUDITORIA, {"accion": "ELIMINAR"}).data
     assert eliminar[0]["instrumento"] == "EMPRESA-HDU" and eliminar[0]["secuencia"] == 10001
+
+
+def test_carga_masiva_asigna_corredora_del_usuario(datos):
+    a = cliente("corredor_a")
+    r = subir(a, CSV_PRUEBA, confirmar="true")
+    assert r.status_code == 200, r.data
+    assert r.data["grabadas"] > 0
+
+    corredora_a = Usuario.objects.get(username="corredor_a").corredor_id
+    archivo_qs = Calificacion.objects.filter(origen=Calificacion.ORIGEN_ARCHIVO)
+    assert archivo_qs.count() == r.data["grabadas"]
+    assert not archivo_qs.filter(corredor__isnull=True).exists()  # nunca oficial
+    assert set(archivo_qs.values_list("corredor_id", flat=True)) == {corredora_a}
+
+    # corredor_b no ve esas calificaciones
+    b = cliente("corredor_b")
+    ids_b = {c["id"] for c in b.get("/api/v1/calificaciones").data}
+    assert ids_b.isdisjoint(archivo_qs.values_list("id", flat=True))
+    una = archivo_qs.first()
+    assert b.get(f"/api/v1/calificaciones/{una.id}").status_code in (403, 404)

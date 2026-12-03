@@ -1,3 +1,34 @@
+export const MERCADOS = [
+  { valor: "ACN", etiqueta: "Acciones" },
+  { valor: "CFI", etiqueta: "Cuotas de fondos de inversión" },
+  { valor: "FM", etiqueta: "Fondos mutuos" },
+];
+
+export function normalizarMercado(valor) {
+  const texto = String(valor || "").trim().toUpperCase();
+  if (texto === "CFI" || texto.startsWith("CUOTAS")) return "CFI";
+  if (texto === "FM" || texto === "FONDOS MUTUOS") return "FM";
+  return "ACN";
+}
+
+export function etiquetaMercado(valor) {
+  return MERCADOS.find((m) => m.valor === valor)?.etiqueta || valor || "—";
+}
+
+export function formatearMonto(valor) {
+  const num =
+    typeof valor === "number"
+      ? valor
+      : Number(String(valor ?? "").trim().replace(",", "."));
+  if (valor === null || valor === undefined || valor === "" || Number.isNaN(num)) {
+    return "0";
+  }
+  return num.toLocaleString("es-CL", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 4,
+  });
+}
+
 export function formatearFactor8(valor) {
   if (valor === null || valor === undefined || valor === "") {
     return "0,00000000";

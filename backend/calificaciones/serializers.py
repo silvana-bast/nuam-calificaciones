@@ -30,6 +30,7 @@ class CalificacionSerializer(serializers.ModelSerializer):
 
     corredora = serializers.SerializerMethodField()
     corredoraId = serializers.IntegerField(source="corredor_id")
+    eventoId = serializers.IntegerField(source="evento_id")
     ejercicio = serializers.IntegerField(source="evento.ejercicio")
     mercado = serializers.CharField(source="evento.instrumento.mercado")
     instrumento = serializers.CharField(source="evento.instrumento.nemotecnico")
@@ -46,7 +47,7 @@ class CalificacionSerializer(serializers.ModelSerializer):
     class Meta:
         model = Calificacion
         fields = [
-            "id", "corredora", "corredoraId", "ejercicio", "mercado", "instrumento",
+            "id", "corredora", "corredoraId", "eventoId", "ejercicio", "mercado", "instrumento",
             "fechaPago", "descripcion", "secuencia", "isfut", "origen", "oficial",
             "factores", "sumaFactores", "montos",
         ]

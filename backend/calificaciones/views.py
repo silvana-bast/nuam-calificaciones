@@ -1,4 +1,5 @@
 import logging
+from datetime import date, datetime
 
 from django.db import transaction
 from django.db.models import Q
@@ -8,8 +9,10 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from . import carga
-from .calculo import ErrorCalculo, calcular
-from .models import Calificacion, DetalleColumna, EventoCapital, RegistroAuditoria, Rol
+from .calculo import ErrorCalculo, calcular, validar_secuencia
+from .models import (
+    Calificacion, DetalleColumna, EventoCapital, Instrumento, RegistroAuditoria, Rol,
+)
 from .serializers import CalificacionSerializer, RegistroAuditoriaSerializer, UsuarioMeSerializer
 
 logger = logging.getLogger(__name__)
@@ -94,7 +97,7 @@ def calificaciones(request):
 
 
 def listar_calificaciones(request):
-    """GET /api/v1/calificaciones?ejercicio=&mercado=&instrumento=&corredora=
+    """GET /api/v1/calificaciones?ejercicio=&mercado=&instrumento=&origen=&q=&corredora=
 
     Un CORREDOR solo ve las calificaciones de SU corredora + las oficiales de la Bolsa.
     """
@@ -121,11 +124,22 @@ def listar_calificaciones(request):
         "ejercicio": "evento__ejercicio",
         "mercado": "evento__instrumento__mercado__iexact",
         "instrumento": "evento__instrumento__nemotecnico__iexact",
+        "origen": "origen__iexact",
     }
     for parametro, campo in filtros.items():
         valor = request.query_params.get(parametro)
         if valor:
+            if parametro == "ejercicio" and not valor.isdigit():
+                return Response({"error": "El ejercicio debe ser numérico"},
+                                status=status.HTTP_400_BAD_REQUEST)
             consulta = consulta.filter(**{campo: valor})
+
+    texto = (request.query_params.get("q") or "").strip()
+    if texto:
+        consulta = consulta.filter(
+            Q(evento__instrumento__nemotecnico__icontains=texto)
+            | Q(evento__descripcion__icontains=texto)
+        )
 
     consulta = consulta.select_related(
         "evento__instrumento", "corredor"
@@ -134,53 +148,130 @@ def listar_calificaciones(request):
     return Response(CalificacionSerializer(consulta, many=True).data)
 
 
+MERCADOS_ALIAS = {
+    "ACN": Instrumento.ACN, "ACCIONES": Instrumento.ACN,
+    "CFI": Instrumento.CFI, "CUOTAS DE FONDOS DE INVERSION": Instrumento.CFI,
+    "CUOTAS DE FONDOS DE INVERSIÓN": Instrumento.CFI,
+    "FM": Instrumento.FM, "FONDOS MUTUOS": Instrumento.FM,
+}
+SI = {"si", "sí", "true", "1", "yes"}
+
+
+def _parsear_fecha(valor):
+    if isinstance(valor, date):
+        return valor
+    texto = str(valor or "").strip()
+    for formato in ("%d-%m-%Y", "%Y-%m-%d", "%d/%m/%Y"):
+        try:
+            return datetime.strptime(texto, formato).date()
+        except ValueError:
+            continue
+    raise ErrorCalculo("La fecha de pago debe tener formato dd-mm-aaaa")
+
+
+def _entero(valor, campo):
+    try:
+        return int(str(valor).strip())
+    except (TypeError, ValueError):
+        raise ErrorCalculo(f"El campo {campo} debe ser un número entero")
+
+
+def _resolver_evento(data):
+    """Busca el evento por instrumento + ejercicio + secuencia, o lo crea (RF11: sin duplicar).
+
+    Compatibilidad: si viene "evento" (id) se usa directamente.
+    """
+    if data.get("evento") not in (None, ""):
+        try:
+            return EventoCapital.objects.get(pk=int(data.get("evento")))
+        except (TypeError, ValueError, EventoCapital.DoesNotExist):
+            raise ErrorCalculo("Evento de capital no encontrado")
+
+    mercado_txt = str(data.get("mercado") or "").strip().upper()
+    mercado = MERCADOS_ALIAS.get(mercado_txt)
+    if mercado is None:
+        raise ErrorCalculo("El mercado debe ser ACN, CFI o FM")
+    nemo = str(data.get("instrumento") or "").strip().upper()
+    if not nemo:
+        raise ErrorCalculo("El instrumento es obligatorio")
+    ejercicio = _entero(data.get("ejercicio"), "ejercicio")
+    if not 1900 <= ejercicio <= 9999:
+        raise ErrorCalculo("El ejercicio debe ser un año de 4 dígitos")
+    secuencia = _entero(data.get("secuencia"), "secuencia")
+    validar_secuencia(secuencia)
+
+    instrumento = Instrumento.objects.filter(nemotecnico__iexact=nemo, mercado=mercado).first()
+    if instrumento is None:
+        raise ErrorCalculo(f"El instrumento {nemo} no existe en el mercado {mercado}")
+
+    existente = EventoCapital.objects.filter(
+        instrumento=instrumento, ejercicio=ejercicio, secuencia=secuencia).first()
+    if existente:
+        return existente
+
+    descripcion = str(data.get("descripcion") or "").strip()
+    if not descripcion:
+        raise ErrorCalculo("La descripción es obligatoria")
+    if len(descripcion) > 200:
+        raise ErrorCalculo("La descripción supera los 200 caracteres")
+    fecha_pago = _parsear_fecha(data.get("fechaPago") or data.get("fecha_pago"))
+    isfut = str(data.get("isfut") or "").strip().lower() in SI
+    # get_or_create respeta la restricción única (instrumento, ejercicio, secuencia).
+    evento, _ = EventoCapital.objects.get_or_create(
+        instrumento=instrumento, ejercicio=ejercicio, secuencia=secuencia,
+        defaults={"fecha_pago": fecha_pago, "descripcion": descripcion, "isfut": isfut},
+    )
+    return evento
+
+
 def crear_o_actualizar_calificacion(request):
     """POST /api/v1/calificaciones  (solo CORREDOR)
 
-    Body: {"evento": <id>, "montos": {"8": "52277.4310", ...}}  o  {"evento": <id>, "factores": {...}}
+    Body: {"mercado": "ACN", "instrumento": "COPEC", "ejercicio": 2026, "secuencia": 10452,
+           "fechaPago": "dd-mm-aaaa", "descripcion": "...", "isfut": "No",
+           "montos": {"8": "52277.4310", ...}}   (o "factores" en vez de "montos")
+    El evento se busca por instrumento + ejercicio + secuencia o se crea (no se duplica).
+    Se acepta también {"evento": <id>, ...}.
+    La calificación SIEMPRE queda con la corredora del usuario (nunca oficial).
     Crea (201) o, si ya existe para (evento, corredora del token), actualiza (200).
     """
     usuario = request.user
     if not usuario.es_corredor or usuario.corredor_id is None:
         return _acceso_denegado(request, "Solo un corredor puede ingresar calificaciones.")
 
-    evento_id = request.data.get("evento")
     try:
-        evento = EventoCapital.objects.get(pk=int(evento_id))
-    except (TypeError, ValueError, EventoCapital.DoesNotExist):
-        return Response({"error": "Evento de capital no encontrado"}, status=status.HTTP_400_BAD_REQUEST)
+        # Todo en una transacción: si el cálculo falla no queda un evento huérfano.
+        with transaction.atomic():
+            evento = _resolver_evento(request.data)
+            resultado = _calcular_desde_body(request.data, evento.secuencia)
+            existente = (
+                Calificacion.objects.select_for_update()
+                .filter(evento=evento, corredor_id=usuario.corredor_id).first()
+            )
+            if existente:
+                anterior = _foto_detalles(existente)
+                existente.origen = Calificacion.ORIGEN_MANUAL
+                existente.save()
+                _guardar_detalles(existente, resultado)
+                _auditar(usuario, RegistroAuditoria.MODIFICAR, existente,
+                         {"anterior": anterior, "nuevo": _foto_detalles(existente)})
+                calificacion, codigo = existente, status.HTTP_200_OK
+            else:
+                calificacion = Calificacion.objects.create(
+                    evento=evento,
+                    corredor_id=usuario.corredor_id,
+                    origen=Calificacion.ORIGEN_MANUAL,
+                    creado_por=usuario,
+                    calificacion_oficial=Calificacion.objects.filter(
+                        evento=evento, corredor__isnull=True).first(),
+                )
+                _guardar_detalles(calificacion, resultado)
+                _auditar(usuario, RegistroAuditoria.CREAR, calificacion,
+                         {"anterior": None, "nuevo": _foto_detalles(calificacion)})
+                codigo = status.HTTP_201_CREATED
 
-    try:
-        resultado = _calcular_desde_body(request.data, evento.secuencia)
     except ErrorCalculo as e:
         return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
-
-    with transaction.atomic():
-        existente = (
-            Calificacion.objects.select_for_update()
-            .filter(evento=evento, corredor_id=usuario.corredor_id).first()
-        )
-        if existente:
-            anterior = _foto_detalles(existente)
-            existente.origen = Calificacion.ORIGEN_MANUAL
-            existente.save()
-            _guardar_detalles(existente, resultado)
-            _auditar(usuario, RegistroAuditoria.MODIFICAR, existente,
-                     {"anterior": anterior, "nuevo": _foto_detalles(existente)})
-            calificacion, codigo = existente, status.HTTP_200_OK
-        else:
-            calificacion = Calificacion.objects.create(
-                evento=evento,
-                corredor_id=usuario.corredor_id,
-                origen=Calificacion.ORIGEN_MANUAL,
-                creado_por=usuario,
-                calificacion_oficial=Calificacion.objects.filter(
-                    evento=evento, corredor__isnull=True).first(),
-            )
-            _guardar_detalles(calificacion, resultado)
-            _auditar(usuario, RegistroAuditoria.CREAR, calificacion,
-                     {"anterior": None, "nuevo": _foto_detalles(calificacion)})
-            codigo = status.HTTP_201_CREATED
 
     return _respuesta(calificacion, codigo)
 

@@ -5,6 +5,8 @@ export async function listarCalificaciones(params = {}) {
   if (params.ejercicio) query.ejercicio = params.ejercicio;
   if (params.mercado) query.mercado = params.mercado;
   if (params.instrumento) query.instrumento = params.instrumento;
+  if (params.origen) query.origen = params.origen;
+  if (params.q) query.q = params.q;
   if (params.corredora) query.corredora = params.corredora;
 
   const { data } = await api.get("/calificaciones", { params: query });
